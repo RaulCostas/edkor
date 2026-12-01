@@ -147,15 +147,21 @@ export class PagoOrdenService implements OnModuleInit {
         orden.cancelado = isCancelado;
 
         if (isCancelado) {
-            // Asignar la fecha del último pago que liquidó la orden
+            // Asignar la fecha del último pago que liquidó la orden (usando mediodía local para evitar desfase UTC-4)
+            const toLocalNoon = (f: string | Date): Date => {
+                const str = typeof f === 'string'
+                    ? f.slice(0, 10)
+                    : `${f.getFullYear()}-${String(f.getMonth() + 1).padStart(2, '0')}-${String(f.getDate()).padStart(2, '0')}`;
+                return new Date(`${str}T12:00:00`);
+            };
             const latestPago = pagos.length > 0
                 ? pagos.reduce((prev, curr) => {
-                    const dPrev = prev.fecha ? new Date(prev.fecha).getTime() : 0;
-                    const dCurr = curr.fecha ? new Date(curr.fecha).getTime() : 0;
+                    const dPrev = prev.fecha ? toLocalNoon(prev.fecha).getTime() : 0;
+                    const dCurr = curr.fecha ? toLocalNoon(curr.fecha).getTime() : 0;
                     return dCurr >= dPrev ? curr : prev;
                 }, pagos[0])
                 : null;
-            orden.fecha_cancelado = latestPago?.fecha ? new Date(latestPago.fecha) : new Date();
+            orden.fecha_cancelado = latestPago?.fecha ? toLocalNoon(latestPago.fecha) : new Date();
         } else {
             orden.fecha_cancelado = null;
         }
@@ -189,9 +195,21 @@ export class PagoOrdenService implements OnModuleInit {
         }
     }
 
+    private normalizeDateOnly(value?: string | Date | null): string | undefined {
+        if (!value) return undefined;
+        if (typeof value === 'string') {
+            const match = value.match(/^(\d{4}-\d{2}-\d{2})/);
+            if (match) return match[1];
+        }
+        const d = new Date(value);
+        if (isNaN(d.getTime())) return undefined;
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+
     async create(createPagoOrdenDto: CreatePagoOrdenDto, sucursalId: number | null = null): Promise<PagoOrden> {
         const pago = this.pagoOrdenRepository.create({
             ...createPagoOrdenDto,
+            fecha: this.normalizeDateOnly(createPagoOrdenDto.fecha) ?? createPagoOrdenDto.fecha,
             sucursal: sucursalId ? { id: sucursalId } as any : null,
         });
         const savedPago = await this.pagoOrdenRepository.save(pago);
@@ -208,7 +226,7 @@ export class PagoOrdenService implements OnModuleInit {
         }
         return await this.pagoOrdenRepository.find({
             where: whereClause,
-            relations: ['sucursal'],
+            relations: ['sucursal', 'orden_trabajo', 'orden_trabajo.hoja_recepcion'],
             order: { fecha: 'DESC' },
         });
     }
@@ -316,7 +334,28 @@ export class PagoOrdenService implements OnModuleInit {
 
     async update(id: number, updatePagoOrdenDto: UpdatePagoOrdenDto): Promise<PagoOrden> {
         const pago = await this.findOne(id);
-        Object.assign(pago, updatePagoOrdenDto);
+        const normalizedFecha = updatePagoOrdenDto.fecha !== undefined
+            ? this.normalizeDateOnly(updatePagoOrdenDto.fecha)
+            : undefined;
+
+        Object.assign(pago, {
+            ...updatePagoOrdenDto,
+            ...(normalizedFecha ? { fecha: normalizedFecha } : {}),
+        });
+
+        // Sincronizar relaciones eager si cambiaron sus llaves foráneas
+        if (updatePagoOrdenDto.idforma_pago !== undefined) {
+            pago.forma_pago = { id: updatePagoOrdenDto.idforma_pago } as any;
+        }
+        if (updatePagoOrdenDto.idcomision_tarjeta !== undefined) {
+            pago.comision_tarjeta = updatePagoOrdenDto.idcomision_tarjeta
+                ? ({ id: updatePagoOrdenDto.idcomision_tarjeta } as any)
+                : null;
+        }
+        if (updatePagoOrdenDto.idusers !== undefined) {
+            pago.usuario = { id: updatePagoOrdenDto.idusers } as any;
+        }
+
         const savedPago = await this.pagoOrdenRepository.save(pago);
 
         await this.updateOrdenCanceladoStatus(savedPago.idorden_trabajo);

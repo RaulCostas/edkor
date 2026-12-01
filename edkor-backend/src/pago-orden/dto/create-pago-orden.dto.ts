@@ -6,7 +6,8 @@ export class CreatePagoOrdenDto {
     idorden_trabajo: number;
 
     @IsNotEmpty()
-    fecha: Date;
+    @IsString()
+    fecha: string;
 
     @IsNotEmpty()
     @IsNumber()

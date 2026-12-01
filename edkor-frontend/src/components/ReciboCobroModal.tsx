@@ -6,6 +6,7 @@ import { ReciboCobroPrintView } from "./ReciboCobroPrintView";
 export interface ReciboCobroInfo {
   id_pago: number;
   idorden_trabajo: number;
+  nro_orden?: string;
   fecha: string;
   cliente: string;
   cliente_telefono?: string;
@@ -84,7 +85,7 @@ const ReciboCobroModal: React.FC<Props> = ({ isOpen, onClose, reciboData }) => {
               <div>
                 <h2 className="text-lg font-bold">Comprobante de Pago</h2>
                 <p className="text-xs text-blue-100">
-                  Orden #{reciboData.idorden_trabajo} • Pago #{reciboData.id_pago}
+                  Orden #{reciboData.nro_orden || String(reciboData.idorden_trabajo).padStart(6, "0")} • Pago #{reciboData.id_pago}
                 </p>
               </div>
             </div>

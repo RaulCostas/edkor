@@ -47,6 +47,9 @@ export interface OrdenConSaldo {
   particular_seguro?: string;
   seguro?: { seguro: string };
   hoja_recepcion?: any;
+  id_hoja_recepcion?: number;
+  nro_hoja?: number | string;
+  fecha?: string;
 }
 
 export const getOrdenesConSaldo = async (): Promise<OrdenConSaldo[]> => {

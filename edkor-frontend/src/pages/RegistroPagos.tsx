@@ -58,6 +58,16 @@ import { exportStandardPDF } from '../utils/pdfExportHelper';
 import { StandardExportToolbar } from '../components/common/StandardExportToolbar';
 import { StandardPrintHeader, StandardPrintFooter } from '../components/common/StandardPrintHeader';
 
+const getNroOrden = (orden: any, fallbackId?: number | string): string => {
+    const raw =
+        orden?.hoja_recepcion?.nro ||
+        orden?.nro_hoja ||
+        orden?.id_hoja_recepcion ||
+        orden?.id ||
+        fallbackId;
+    return raw ? String(raw).padStart(6, '0') : '-';
+};
+
 const RegistroPagos = () => {
     const { user } = useAuth();
     const [activeTab, setActiveTab] = useState<'pending' | 'history'>('pending');
@@ -193,7 +203,10 @@ const RegistroPagos = () => {
                 total_pagado: Number(pago.monto),
                 saldo: 0,
                 pagos: [],
-                moneda: pago.moneda
+                moneda: pago.moneda,
+                hoja_recepcion: pago.orden_trabajo.hoja_recepcion,
+                id_hoja_recepcion: pago.orden_trabajo.id_hoja_recepcion,
+                nro_hoja: pago.orden_trabajo.nro_hoja,
             };
             setSelectedOrden(ordenMock);
         }
@@ -366,7 +379,7 @@ const RegistroPagos = () => {
         const currentFecha = getLocalDateString(ordenItem.fecha_facturado);
 
         const result = await Swal.fire({
-            title: isAlreadyFacturado ? `Actualizar Facturación Orden #${ordenItem.id}` : `Facturar Orden #${ordenItem.id}`,
+            title: isAlreadyFacturado ? `Actualizar Facturación Orden #${getNroOrden(ordenItem)}` : `Facturar Orden #${getNroOrden(ordenItem)}`,
             html: `
                 <div class="text-left space-y-3 p-1">
                     <p class="text-xs text-gray-500 mb-2">
@@ -460,6 +473,7 @@ const RegistroPagos = () => {
         return {
             id_pago: pago.id,
             idorden_trabajo: pago.idorden_trabajo,
+            nro_orden: getNroOrden(orden, pago.idorden_trabajo),
             fecha: getLocalDateString(pago.fecha),
             cliente: clienteNom,
             cliente_telefono: clienteTel,
@@ -517,7 +531,7 @@ const RegistroPagos = () => {
                             placeholder="Ej: 59170000000"
                         />
                         <p class="text-xs text-gray-500 mt-2">
-                            El recibo de pago N° #${String(recibo.id_pago).padStart(6, '0')} (OT #${recibo.idorden_trabajo}) se enviará en formato PDF mediante el chatbot.
+                            El recibo de pago N° #${String(recibo.id_pago).padStart(6, '0')} (OT #${recibo.nro_orden || String(recibo.idorden_trabajo).padStart(6, '0')}) se enviará en formato PDF mediante el chatbot.
                         </p>
                     </div>
                 `,
@@ -609,7 +623,7 @@ const RegistroPagos = () => {
             Swal.showLoading();
 
             const nroPagoStr = String(recibo.id_pago).padStart(6, '0');
-            const nroOTStr = String(recibo.idorden_trabajo).padStart(6, '0');
+            const nroOTStr = recibo.nro_orden || String(recibo.idorden_trabajo).padStart(6, '0');
             const placaSlug = (recibo.placa || "SIN_PLACA").replace(/[^a-zA-Z0-9_-]/g, "");
 
             const formData = new FormData();
@@ -767,6 +781,7 @@ const RegistroPagos = () => {
                 setReciboData({
                     id_pago: savedPago.id,
                     idorden_trabajo: ordenGuardada.id,
+                    nro_orden: getNroOrden(ordenGuardada),
                     fecha: formData.fecha,
                     cliente: ordenGuardada.cliente,
                     cliente_telefono: ordenGuardada.cliente_telefono || (ordenGuardada as any).celular,
@@ -793,11 +808,14 @@ const RegistroPagos = () => {
     };
 
     const filteredOrdenes = ordenes.filter(o => {
+        const term = searchTerm.toLowerCase();
+        const nroOrd = getNroOrden(o);
         const matchesSearch =
-            o.cliente.toLowerCase().includes(searchTerm.toLowerCase()) ||
-            o.placa.toLowerCase().includes(searchTerm.toLowerCase()) ||
-            o.id.toString().includes(searchTerm) ||
-            (o.nro_factura || '').toLowerCase().includes(searchTerm.toLowerCase());
+            o.cliente.toLowerCase().includes(term) ||
+            o.placa.toLowerCase().includes(term) ||
+            nroOrd.includes(term) ||
+            o.id.toString().includes(term) ||
+            (o.nro_factura || '').toLowerCase().includes(term);
 
         if (!matchesSearch) return false;
 
@@ -806,11 +824,16 @@ const RegistroPagos = () => {
         return true;
     });
 
-    const filteredPagos = pagos.filter(p =>
-        p.orden_trabajo?.cliente?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        p.orden_trabajo?.placa?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        p.idorden_trabajo?.toString().includes(searchTerm)
-    );
+    const filteredPagos = pagos.filter(p => {
+        const term = searchTerm.toLowerCase();
+        const nroOrd = getNroOrden(p.orden_trabajo, p.idorden_trabajo);
+        return (
+            p.orden_trabajo?.cliente?.toLowerCase().includes(term) ||
+            p.orden_trabajo?.placa?.toLowerCase().includes(term) ||
+            nroOrd.includes(term) ||
+            p.idorden_trabajo?.toString().includes(term)
+        );
+    });
 
     const currentFiltered = activeTab === 'pending' ? filteredOrdenes : filteredPagos;
     const totalPages = Math.ceil(currentFiltered.length / itemsPerPage);
@@ -838,7 +861,7 @@ const RegistroPagos = () => {
         if (activeTab === 'pending') {
             const data = filteredOrdenes.map((o, idx) => ({
                 '#': idx + 1,
-                'N° OT': o.nro_hoja ? String(o.nro_hoja).padStart(6, '0') : String(o.id).padStart(6, '0'),
+                'N° OT': getNroOrden(o),
                 'Cliente': o.cliente,
                 'Teléfono': o.cliente_telefono || (o as any).celular || '-',
                 'Placa': (o.placa || '-').toUpperCase(),
@@ -856,7 +879,7 @@ const RegistroPagos = () => {
         } else {
             const data = filteredPagos.map((p, idx) => ({
                 '#': idx + 1,
-                'N° OT': p.orden_trabajo?.id ? String(p.orden_trabajo.id).padStart(6, '0') : '-',
+                'N° OT': getNroOrden(p.orden_trabajo, p.idorden_trabajo),
                 'Fecha Pago': p.fecha ? new Date(p.fecha).toLocaleDateString('es-ES') : '-',
                 'Cliente': p.orden_trabajo?.cliente || '-',
                 'Placa': (p.orden_trabajo?.placa || '-').toUpperCase(),
@@ -888,7 +911,7 @@ const RegistroPagos = () => {
                     head: [['#', 'N° OT', 'Cliente', 'Teléfono', 'Placa', 'Vehículo', 'Fecha OT', 'Factura', 'Total OT', 'Saldo Pendiente']],
                     body: filteredOrdenes.map((o, idx) => [
                         idx + 1,
-                        o.nro_hoja ? String(o.nro_hoja).padStart(6, '0') : String(o.id).padStart(6, '0'),
+                        getNroOrden(o),
                         o.cliente,
                         o.cliente_telefono || (o as any).celular || '-',
                         (o.placa || '-').toUpperCase(),
@@ -931,7 +954,7 @@ const RegistroPagos = () => {
                     head: [['#', 'N° OT', 'Fecha Pago', 'Cliente', 'Placa', 'Forma Pago', 'N° Recibo', 'N° Factura', 'Usuario', 'Monto Cobrado']],
                     body: filteredPagos.map((p, idx) => [
                         idx + 1,
-                        p.orden_trabajo?.id ? String(p.orden_trabajo.id).padStart(6, '0') : '-',
+                        getNroOrden(p.orden_trabajo, p.idorden_trabajo),
                         p.fecha ? formatDate(p.fecha) : '-',
                         p.orden_trabajo?.cliente || '-',
                         (p.orden_trabajo?.placa || '-').toUpperCase(),
@@ -1140,8 +1163,8 @@ const RegistroPagos = () => {
                                                 <tr key={orden.id} className="hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors">
                                                     <td className="p-4 text-gray-500 dark:text-gray-400 font-medium">{indexOfFirstItem + index + 1}</td>
                                                     <td className="p-4">
-                                                        <span className="text-blue-600 dark:text-blue-400 font-bold hover:underline cursor-pointer" onClick={() => handleVerHistorialOrden(orden)}>
-                                                            #{orden.id}
+                                                        <span className="text-blue-600 dark:text-blue-400 font-mono font-bold hover:underline cursor-pointer" onClick={() => handleVerHistorialOrden(orden)}>
+                                                            #{getNroOrden(orden)}
                                                         </span>
                                                     </td>
                                                     <td className="p-4 text-gray-700 dark:text-gray-300">
@@ -1267,7 +1290,7 @@ const RegistroPagos = () => {
                                         currentItemsPagos.map((pago, index) => (
                                             <tr key={pago.id} className="hover:bg-gray-50 dark:hover:bg-gray-700/50 transition-colors">
                                                 <td className="p-4 text-gray-500 dark:text-gray-400 font-medium">{indexOfFirstItem + index + 1}</td>
-                                                <td className="p-4 text-blue-600 dark:text-blue-400 font-bold text-sm">#{pago.idorden_trabajo}</td>
+                                                <td className="p-4 text-blue-600 dark:text-blue-400 font-mono font-bold text-sm">#{getNroOrden(pago.orden_trabajo, pago.idorden_trabajo)}</td>
                                                 <td className="p-4 text-gray-700 dark:text-gray-300">
                                                     {formatDate(pago.fecha)}
                                                 </td>
@@ -1411,7 +1434,7 @@ const RegistroPagos = () => {
                                         {editingPago ? 'Editar Registro de Pago' : 'Registrar Cobro / Abono'}
                                     </h2>
                                     <p className="text-emerald-100 text-xs mt-0.5">
-                                        Orden #{selectedOrden.id} • Cliente: <strong className="text-white">{selectedOrden.cliente}</strong> • Placa: <strong className="text-white font-mono uppercase">{selectedOrden.placa}</strong>
+                                        Orden #{getNroOrden(selectedOrden)} • Cliente: <strong className="text-white">{selectedOrden.cliente}</strong> • Placa: <strong className="text-white font-mono uppercase">{selectedOrden.placa}</strong>
                                     </p>
                                 </div>
                                 <button
@@ -1987,7 +2010,7 @@ const RegistroPagos = () => {
                                 <div>
                                     <h2 className="text-xl font-bold">Estado de Cuenta y Abonos</h2>
                                     <p className="text-blue-100 text-xs">
-                                        Orden #{selectedOrdenHistorial.id} • Cliente: {selectedOrdenHistorial.cliente} • Placa: {selectedOrdenHistorial.placa}
+                                        Orden #{getNroOrden(selectedOrdenHistorial)} • Cliente: {selectedOrdenHistorial.cliente} • Placa: {selectedOrdenHistorial.placa}
                                     </p>
                                 </div>
                             </div>
@@ -2308,7 +2331,7 @@ const RegistroPagos = () => {
                                         <tr key={o.id} className={`border-b border-gray-200 ${idx % 2 === 1 ? 'bg-gray-50' : 'bg-white'}`}>
                                             <td className="p-1.5 border-r border-gray-200 text-center font-medium">{idx + 1}</td>
                                             <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-900">
-                                                {o.nro_hoja ? String(o.nro_hoja).padStart(6, '0') : String(o.id).padStart(6, '0')}
+                                                {getNroOrden(o)}
                                             </td>
                                             <td className="p-1.5 border-r border-gray-200">{o.cliente}</td>
                                             <td className="p-1.5 border-r border-gray-200 text-[9px]">{o.cliente_telefono || (o as any).celular || '-'}</td>
@@ -2363,7 +2386,7 @@ const RegistroPagos = () => {
                                         <tr key={p.id} className={`border-b border-gray-200 ${idx % 2 === 1 ? 'bg-gray-50' : 'bg-white'}`}>
                                             <td className="p-1.5 border-r border-gray-200 text-center font-medium">{idx + 1}</td>
                                             <td className="p-1.5 border-r border-gray-200 text-center font-bold text-gray-900">
-                                                {p.orden_trabajo?.id ? String(p.orden_trabajo.id).padStart(6, '0') : '-'}
+                                                {getNroOrden(p.orden_trabajo, p.idorden_trabajo)}
                                             </td>
                                             <td className="p-1.5 border-r border-gray-200 text-center">{p.fecha ? formatDate(p.fecha) : '-'}</td>
                                             <td className="p-1.5 border-r border-gray-200">{p.orden_trabajo?.cliente || '-'}</td>

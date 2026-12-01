@@ -81,7 +81,7 @@ const OrdenTrabajoPrintView: React.FC<Props> = ({ orden, detalles = [] }) => {
         </div>
         <div className="text-right">
           <p className="text-lg font-black text-red-600">
-            Nro: {String(orden.id).padStart(6, "0")}
+            Nro: {String(orden.hoja_recepcion?.nro || (orden as any).nro_hoja || orden.id_hoja_recepcion || orden.id).padStart(6, "0")}
           </p>
           <p className="text-xs text-gray-700 font-semibold">
             Fecha: {new Date(orden.fecha_registro || Date.now()).toLocaleDateString()}

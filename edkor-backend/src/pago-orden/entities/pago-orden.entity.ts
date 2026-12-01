@@ -18,7 +18,7 @@ export class PagoOrden {
     idorden_trabajo: number;
 
     @Column('date', { nullable: true, default: () => 'CURRENT_DATE' })
-    fecha: Date;
+    fecha: string;
 
     @Column('decimal', { precision: 12, scale: 2 })
     monto: number;

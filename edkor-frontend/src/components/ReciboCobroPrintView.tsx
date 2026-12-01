@@ -40,7 +40,7 @@ export const ReciboCobroPrintView: React.FC<Props> = ({ reciboData }) => {
           {reciboData.cliente_telefono && (
             <p><span className="font-bold">Celular:</span> {reciboData.cliente_telefono}</p>
           )}
-          <p><span className="font-bold">N° Orden de Trabajo:</span> #{reciboData.idorden_trabajo}</p>
+          <p><span className="font-bold">N° Orden de Trabajo:</span> #{reciboData.nro_orden || String(reciboData.idorden_trabajo).padStart(6, "0")}</p>
         </div>
         <div>
           <p><span className="font-bold">Placa:</span> <span className="font-mono font-bold uppercase">{reciboData.placa}</span></p>
