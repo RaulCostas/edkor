@@ -1049,13 +1049,23 @@ export class OrdenesTrabajoService {
             fechaFin = `${y}-${m}-${String(lastDay).padStart(2, '0')} 23:59:59`;
         }
 
+        const desdeDate = fechaInicio.split(' ')[0];
+        const hastaDate = fechaFin.split(' ')[0];
+
         const qb = this.ordenesTrabajoRepository.createQueryBuilder('ot')
             .leftJoinAndSelect('ot.marca_auto', 'marca_auto')
             .leftJoinAndSelect('ot.hoja_recepcion', 'hr')
             .leftJoinAndSelect('hr.tipo_orden', 'tipo_orden')
             .leftJoinAndSelect('hr.asesor', 'asesor')
-            .where('ot.fecha_registro >= :fechaInicio AND ot.fecha_registro <= :fechaFin', { fechaInicio, fechaFin })
-            .orderBy('ot.id', 'DESC');
+            .where('ot.cancelado = true')
+            .andWhere("LOWER(COALESCE(ot.estado, '')) NOT IN ('anulada', 'anulado', 'inactivo')")
+            .andWhere('ot.fecha_cancelado IS NOT NULL')
+            .andWhere('CAST(ot.fecha_cancelado AS DATE) >= :desdeDate AND CAST(ot.fecha_cancelado AS DATE) <= :hastaDate', {
+                desdeDate,
+                hastaDate,
+            })
+            .orderBy('ot.fecha_cancelado', 'DESC')
+            .addOrderBy('ot.id', 'DESC');
 
         if (sucursalId) {
             qb.andWhere('(ot.sucursal_id = :sucursalId OR ot.sucursal_id IS NULL)', { sucursalId });
@@ -1063,21 +1073,6 @@ export class OrdenesTrabajoService {
 
         if (asesorId && asesorId !== 'todos' && asesorId !== '') {
             qb.andWhere('hr.asesor_id = :asesorId', { asesorId: Number(asesorId) });
-        }
-
-        if (estado && estado !== 'todos' && estado !== '') {
-            const est = estado.toLowerCase();
-            if (est.includes('entregad')) {
-                qb.andWhere("LOWER(ot.estado) LIKE '%entregad%'");
-            } else if (est.includes('terminad')) {
-                qb.andWhere("(LOWER(ot.estado) IN ('terminado', 'finalizado') AND (ot.cancelado IS NULL OR ot.cancelado = false))");
-            } else if (est.includes('cerrad')) {
-                qb.andWhere("(LOWER(ot.estado) IN ('cerrada', 'orden_cerrada') OR ot.cancelado = true)");
-            } else if (est.includes('proceso')) {
-                qb.andWhere("(LOWER(ot.estado) LIKE '%proceso%' OR LOWER(ot.estado) = 'activo')");
-            } else {
-                qb.andWhere('LOWER(ot.estado) = LOWER(:estado)', { estado });
-            }
         }
 
         const ordenes = await qb.getMany();
@@ -1127,6 +1122,7 @@ export class OrdenesTrabajoService {
                 id: ot.id,
                 nro_orden: util.orden.nro_orden,
                 fecha_registro: ot.fecha_registro,
+                fecha_cancelado: ot.fecha_cancelado,
                 cliente: util.orden.cliente,
                 placa: util.orden.placa,
                 vehiculo: util.orden.vehiculo,

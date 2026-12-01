@@ -194,6 +194,7 @@ export interface OrdenUtilidadItem {
   id: number;
   nro_orden: string;
   fecha_registro: string;
+  fecha_cancelado?: string | null;
   cliente: string;
   placa: string;
   vehiculo: string;

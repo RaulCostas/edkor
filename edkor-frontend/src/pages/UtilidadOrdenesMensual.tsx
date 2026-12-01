@@ -23,7 +23,7 @@ import Pagination from '../components/Pagination';
 import ManualModal, { type ManualSection } from '../components/ManualModal';
 import { StandardExportToolbar } from '../components/common/StandardExportToolbar';
 import { exportStandardPDF } from '../utils/pdfExportHelper';
-import { getLocalDateString } from '../utils/dateUtils';
+import { formatDate, getLocalDateString } from '../utils/dateUtils';
 import UtilidadOrdenModal from '../components/UtilidadOrdenModal';
 
 export const UtilidadOrdenesMensual = () => {
@@ -36,7 +36,6 @@ export const UtilidadOrdenesMensual = () => {
     const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthStr);
     const [startDate, setStartDate] = useState<string>(`${currentMonthStr}-01`);
     const [endDate, setEndDate] = useState<string>(todayStr);
-    const [selectedEstado, setSelectedEstado] = useState<string>('todos');
     const [selectedAsesor, setSelectedAsesor] = useState<string>('todos');
     const [searchTerm, setSearchTerm] = useState<string>('');
 
@@ -72,7 +71,7 @@ export const UtilidadOrdenesMensual = () => {
         {
             title: 'Utilidad Neta Mensual de Órdenes',
             content:
-                'Este módulo analiza la rentabilidad real de todas las órdenes de trabajo del taller en un periodo mensual o rango de fechas, calculando los ingresos netos descontando pagos a mecánicos, compras de repuestos y servicios externos.',
+                'Este módulo analiza la rentabilidad real de las órdenes de trabajo con cancelación total en el periodo seleccionado (filtradas por su fecha de cancelación total), descontando pagos a mecánicos, compras de repuestos, trabajos de terceros y chapistas.',
         },
         {
             title: 'Fórmulas de Cálculo',
@@ -101,9 +100,6 @@ export const UtilidadOrdenesMensual = () => {
                 params.desde = startDate;
                 params.hasta = endDate;
             }
-            if (selectedEstado && selectedEstado !== 'todos') {
-                params.estado = selectedEstado;
-            }
             if (selectedAsesor && selectedAsesor !== 'todos') {
                 params.asesor_id = selectedAsesor;
             }
@@ -121,7 +117,7 @@ export const UtilidadOrdenesMensual = () => {
 
     useEffect(() => {
         fetchData();
-    }, [selectedMonth, startDate, endDate, selectedEstado, selectedAsesor, filterMode]);
+    }, [selectedMonth, startDate, endDate, selectedAsesor, filterMode]);
 
     // Month navigation helpers
     const changeMonth = (offset: number) => {
@@ -225,7 +221,8 @@ export const UtilidadOrdenesMensual = () => {
         const ordenesRows = filteredOrdenes.map((o, idx) => ({
             '#': idx + 1,
             'N° OT': o.nro_orden,
-            'Fecha': new Date(o.fecha_registro).toLocaleDateString(),
+            'Fecha Cancelación': formatDate(o.fecha_cancelado || o.fecha_registro),
+            'Fecha Registro': formatDate(o.fecha_registro),
             'Placa': o.placa,
             'Vehículo': o.vehiculo,
             'Cliente': o.cliente,
@@ -266,7 +263,7 @@ export const UtilidadOrdenesMensual = () => {
         const tableBody = filteredOrdenes.map((o, idx) => [
             idx + 1,
             o.nro_orden,
-            new Date(o.fecha_registro).toLocaleDateString(),
+            formatDate(o.fecha_cancelado || o.fecha_registro),
             o.placa,
             `${o.cliente}${o.asesor ? ` (Asesor: ${o.asesor})` : ''}`,
             o.estado,
@@ -283,8 +280,8 @@ export const UtilidadOrdenesMensual = () => {
 
         await exportStandardPDF({
             title: 'REPORTE MENSUAL DE UTILIDAD NETA DE ÓRDENES DE TRABAJO',
-            subtitle: `PERIODO: ${periodLabel} | Utilidad Neta Real: Bs. ${res.utilidad_neta.toFixed(2)} (${res.margen_porcentaje}%)`,
-            filtersText: `Filtro: ${filterMode === 'month' ? selectedMonth : `${startDate} a ${endDate}`} | Asesor: ${asesorLabel} | Estado: ${selectedEstado} | Total OT: ${filteredOrdenes.length}`,
+            subtitle: `PERIODO (CANCELACIÓN TOTAL): ${periodLabel} | Utilidad Neta Real: Bs. ${res.utilidad_neta.toFixed(2)} (${res.margen_porcentaje}%)`,
+            filtersText: `Fecha Cancelación: ${filterMode === 'month' ? selectedMonth : `${startDate} a ${endDate}`} | Asesor: ${asesorLabel} | Solo Canceladas Totalmente | Total OT: ${filteredOrdenes.length}`,
             totalRecords: filteredOrdenes.length,
             totalRecordsLabel: 'Órdenes Analizadas',
             filename: `Utilidad_Ordenes_${selectedMonth}.pdf`,
@@ -293,7 +290,7 @@ export const UtilidadOrdenesMensual = () => {
                 head: [[
                     '#',
                     'N° OT',
-                    'Fecha',
+                    'F. Cancelación',
                     'Placa',
                     'Cliente',
                     'Estado',
@@ -336,7 +333,7 @@ export const UtilidadOrdenesMensual = () => {
                         Utilidad Neta Mensual de Órdenes
                     </h1>
                     <p className="text-gray-500 dark:text-gray-400 mt-1">
-                        Cálculo acumulado mensual de ingresos netos descontando costos de mecánicos, repuestos y terceros
+                        Órdenes con cancelación total filtradas por fecha de liquidación, descontando costos de mecánicos, repuestos, terceros y chapistas
                     </p>
                 </div>
 
@@ -411,7 +408,7 @@ export const UtilidadOrdenesMensual = () => {
                     )}
                 </div>
 
-                <div className={`grid grid-cols-1 sm:grid-cols-2 ${filterMode === 'month' ? 'lg:grid-cols-4' : 'lg:grid-cols-5'} gap-3 pt-1`}>
+                <div className={`grid grid-cols-1 sm:grid-cols-2 ${filterMode === 'month' ? 'lg:grid-cols-3' : 'lg:grid-cols-4'} gap-3 pt-1`}>
                     {/* 1. Asesor (Primer Filtro) */}
                     <div>
                         <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1 flex items-center gap-1">
@@ -435,7 +432,7 @@ export const UtilidadOrdenesMensual = () => {
                     {filterMode === 'month' ? (
                         <div>
                             <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                                Seleccionar Mes:
+                                Mes de Cancelación Total:
                             </label>
                             <input
                                 type="month"
@@ -448,7 +445,7 @@ export const UtilidadOrdenesMensual = () => {
                         <>
                             <div>
                                 <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                                    Fecha Desde:
+                                    Cancelación Desde:
                                 </label>
                                 <input
                                     type="date"
@@ -459,7 +456,7 @@ export const UtilidadOrdenesMensual = () => {
                             </div>
                             <div>
                                 <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                                    Fecha Hasta:
+                                    Cancelación Hasta:
                                 </label>
                                 <input
                                     type="date"
@@ -470,23 +467,6 @@ export const UtilidadOrdenesMensual = () => {
                             </div>
                         </>
                     )}
-
-                    <div>
-                        <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
-                            Filtrar por Estado:
-                        </label>
-                        <select
-                            value={selectedEstado}
-                            onChange={(e) => setSelectedEstado(e.target.value)}
-                            className="w-full px-3 py-2 bg-gray-50 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-lg text-sm text-gray-900 dark:text-white focus:ring-2 focus:ring-emerald-500"
-                        >
-                            <option value="todos">Todos los Estados</option>
-                            <option value="en_proceso">En Proceso</option>
-                            <option value="terminado">Terminado en Taller</option>
-                            <option value="entregado_por_pagar">Entregado con Saldo</option>
-                            <option value="cerrada">Cerrada / Liquidada</option>
-                        </select>
-                    </div>
 
                     <div>
                         <label className="block text-xs font-semibold text-gray-600 dark:text-gray-300 mb-1">
@@ -681,7 +661,7 @@ export const UtilidadOrdenesMensual = () => {
                                 <tr className="bg-gray-50/80 dark:bg-gray-700/50 border-b border-gray-100 dark:border-gray-700 text-[11px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                                     <th className="p-3.5 w-12 text-center">#</th>
                                     <th className="p-3.5">N° OT</th>
-                                    <th className="p-3.5">Fecha</th>
+                                    <th className="p-3.5">F. Cancelación</th>
                                     <th className="p-3.5">Placa</th>
                                     <th className="p-3.5">Vehículo</th>
                                     <th className="p-3.5">Cliente</th>
@@ -708,8 +688,13 @@ export const UtilidadOrdenesMensual = () => {
                                         <td className="p-3.5 font-bold font-mono text-blue-600 dark:text-blue-400 whitespace-nowrap">
                                             OT-{o.nro_orden}
                                         </td>
-                                        <td className="p-3.5 text-gray-600 dark:text-gray-300 whitespace-nowrap">
-                                            {new Date(o.fecha_registro).toLocaleDateString()}
+                                        <td className="p-3.5 text-gray-700 dark:text-gray-200 whitespace-nowrap">
+                                            <div className="font-semibold">{formatDate(o.fecha_cancelado || o.fecha_registro)}</div>
+                                            {o.fecha_cancelado && (
+                                                <div className="text-[10px] text-gray-400">
+                                                    Reg: {formatDate(o.fecha_registro)}
+                                                </div>
+                                            )}
                                         </td>
                                         <td className="p-3.5 font-mono font-bold uppercase text-gray-800 dark:text-gray-100 whitespace-nowrap">
                                             {o.placa}

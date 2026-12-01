@@ -115,7 +115,21 @@ export class PagoOrdenService implements OnModuleInit {
                 WHERE total_pagado IS NULL OR saldo IS NULL OR id NOT IN (SELECT DISTINCT idorden_trabajo FROM pago_orden);
             `);
 
-            // Asegurar fecha_cancelado en órdenes históricas ya canceladas
+            // Sincronizar fecha_cancelado con la fecha real del último pago para órdenes canceladas totalmente
+            await this.ordenTrabajoRepository.manager.query(`
+                UPDATE ordenes_trabajo ot
+                SET fecha_cancelado = (p.ultima_fecha::text || ' 12:00:00')::timestamp
+                FROM (
+                    SELECT idorden_trabajo, MAX(fecha) AS ultima_fecha
+                    FROM pago_orden
+                    WHERE fecha IS NOT NULL
+                    GROUP BY idorden_trabajo
+                ) p
+                WHERE ot.id = p.idorden_trabajo
+                  AND ot.cancelado = true;
+            `);
+
+            // Fallback para órdenes históricas canceladas sin registros en pago_orden
             await this.ordenTrabajoRepository.manager.query(`
                 UPDATE ordenes_trabajo
                 SET fecha_cancelado = COALESCE(fecha_registro, CURRENT_TIMESTAMP)
