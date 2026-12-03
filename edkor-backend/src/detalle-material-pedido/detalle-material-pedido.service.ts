@@ -58,25 +58,41 @@ export class DetalleMaterialPedidoService {
   async update(id: number, updateDto: UpdateDetalleMaterialPedidoDto) {
     const detalle = await this.findOne(id);
     const oldCantidad = Number(detalle.cantidad || 0);
-    this.detalleRepository.merge(detalle, updateDto);
-    const saved = await this.detalleRepository.save(detalle);
+    const oldInventarioId = Number(detalle.idinventario);
+    const newInventarioId = updateDto.idinventario !== undefined ? Number(updateDto.idinventario) : oldInventarioId;
+    const newCantidad = updateDto.cantidad !== undefined ? Number(updateDto.cantidad) : oldCantidad;
 
-    const inventario = await this.inventarioRepository.findOneBy({ id: saved.idinventario });
-    if (inventario) {
-      if (updateDto.cantidad !== undefined) {
-        const diff = Number(updateDto.cantidad) - oldCantidad;
-        inventario.cantidad_existente = Number(inventario.cantidad_existente || 0) + diff;
-      }
-      if (updateDto.precio_unitario !== undefined) {
-        inventario.precio_compra = Number(updateDto.precio_unitario);
-      }
-      if (updateDto.precio_venta_sugerido && Number(updateDto.precio_venta_sugerido) > 0) {
-        inventario.precio_venta = Number(updateDto.precio_venta_sugerido);
-      }
-      await this.inventarioRepository.save(inventario);
+    if (newInventarioId !== oldInventarioId) {
+      // Si cambió el producto del ítem, revertir el lote anterior (valida que no esté consumido) y registrar el nuevo
+      await this.inventarioService.revertirIngresoDetalle(id);
+      this.detalleRepository.merge(detalle, updateDto);
+      const saved = await this.detalleRepository.save(detalle);
+
+      await this.inventarioService.registrarIngresoLote({
+        idinventario: newInventarioId,
+        idmaterial_pedido: saved.idmaterial_pedido ? Number(saved.idmaterial_pedido) : undefined,
+        iddetalle_material_pedido: saved.id,
+        cantidad: newCantidad,
+        costo_unitario: Number(updateDto.precio_unitario ?? saved.precio_unitario ?? 0),
+        precio_venta_sugerido: updateDto.precio_venta_sugerido ? Number(updateDto.precio_venta_sugerido) : undefined,
+        nro_lote: `LOTE-COMPRA-${saved.idmaterial_pedido}`,
+        observaciones: `Ingreso actualizado por Pedido #${saved.idmaterial_pedido}`,
+      });
+      return saved;
     }
 
-    return saved;
+    // Validar y actualizar lote + entradas + cantidad_existente ANTES de guardar el detalle
+    await this.inventarioService.actualizarIngresoDetalle({
+      iddetalle_material_pedido: id,
+      idinventario: oldInventarioId,
+      oldCantidad,
+      newCantidad,
+      costo_unitario: updateDto.precio_unitario !== undefined ? Number(updateDto.precio_unitario) : undefined,
+      precio_venta_sugerido: updateDto.precio_venta_sugerido ? Number(updateDto.precio_venta_sugerido) : undefined,
+    });
+
+    this.detalleRepository.merge(detalle, updateDto);
+    return await this.detalleRepository.save(detalle);
   }
 
   async remove(id: number) {

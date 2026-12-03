@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In } from 'typeorm';
+import { Repository, In, IsNull } from 'typeorm';
 import { Inventario } from './entities/inventario.entity';
 import { InventarioLote } from './entities/inventario-lote.entity';
 import { InventarioMovimiento } from './entities/inventario-movimiento.entity';
@@ -28,12 +28,167 @@ export class InventarioService implements OnModuleInit {
                 ALTER TABLE inventario ADD COLUMN IF NOT EXISTS stock_inicial DOUBLE PRECISION DEFAULT 0;
                 ALTER TABLE inventario ADD COLUMN IF NOT EXISTS entradas DOUBLE PRECISION DEFAULT 0;
                 ALTER TABLE inventario ADD COLUMN IF NOT EXISTS salidas DOUBLE PRECISION DEFAULT 0;
-                UPDATE inventario SET stock_inicial = COALESCE(cantidad_existente, 0) WHERE stock_inicial IS NULL OR stock_inicial = 0;
+                UPDATE inventario SET stock_inicial = COALESCE(cantidad_existente, 0) WHERE stock_inicial IS NULL;
                 UPDATE inventario SET entradas = 0 WHERE entradas IS NULL;
                 UPDATE inventario SET salidas = 0 WHERE salidas IS NULL;
             `);
+            await this.reconciliarInventario();
         } catch (e) {
             console.warn('Inventario auto-migration notice:', e);
+        }
+    }
+
+    /**
+     * Reconcilia de forma segura e idempotente:
+     * 1) stock_inicial duplicado por migraciones antiguas cuando entradas > 0 sin LOTE-INICIAL.
+     * 2) Lotes y entradas desfasadas por ediciones previas en detalle_material_pedido.
+     * 3) Recálculo de cantidad_existente = max(0, stock_inicial + entradas - salidas).
+     */
+    async reconciliarInventario() {
+        const manager = this.inventarioRepository.manager;
+
+        // 1. Corregir stock_inicial inflado artificialmente en ítems que nacieron con 0 y solo tuvieron compras
+        await manager.query(`
+            UPDATE inventario i
+            SET stock_inicial = 0
+            WHERE COALESCE(i.stock_inicial, 0) > 0
+              AND COALESCE(i.entradas, 0) > 0
+              AND ABS(COALESCE(i.stock_inicial, 0) - COALESCE(i.cantidad_existente, 0)) < 0.001
+              AND ABS((COALESCE(i.entradas, 0) - COALESCE(i.salidas, 0)) - COALESCE(i.cantidad_existente, 0)) < 0.001
+              AND NOT EXISTS (
+                  SELECT 1 FROM inventario_lotes l
+                  WHERE l.idinventario = i.id AND l.nro_lote = 'LOTE-INICIAL' AND l.estado != 'anulado'
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM inventario_movimientos m
+                  WHERE m.idinventario = i.id AND m.tipo_movimiento = 'ENTRADA_INICIAL'
+              );
+        `);
+
+        // 2. Sincronizar lotes de compra cuya cantidad_inicial difiera de detalle_material_pedido activo
+        const lotesDesfasados = await manager.query(`
+            SELECT
+                l.id AS lote_id,
+                l.idinventario,
+                l.cantidad_inicial AS lote_inicial,
+                l.cantidad_disponible AS lote_disponible,
+                d.cantidad AS detalle_cantidad,
+                d.precio_unitario AS detalle_costo
+            FROM inventario_lotes l
+            INNER JOIN detalle_material_pedido d ON d.id = l.iddetalle_material_pedido
+            INNER JOIN material_pedido mp ON mp.id = d.idmaterial_pedido
+            WHERE l.estado IN ('activo', 'agotado')
+              AND mp.estado = 'activo'
+              AND ABS(COALESCE(l.cantidad_inicial, 0) - COALESCE(d.cantidad, 0)) > 0.0001
+        `);
+
+        const inventariosConLoteActualizado = new Set<number>();
+
+        for (const row of lotesDesfasados) {
+            const loteId = Number(row.lote_id);
+            const invId = Number(row.idinventario);
+            const oldInicial = Number(row.lote_inicial || 0);
+            const oldDisp = Number(row.lote_disponible || 0);
+            const newInicial = Number(row.detalle_cantidad || 0);
+            const diff = Number((newInicial - oldInicial).toFixed(4));
+            let newDisp = Math.max(0, Number((oldDisp + diff).toFixed(4)));
+
+            // Si el lote ganó disponibilidad y había salidas excedentes sin lote (idlote IS NULL), asignarlas al lote
+            if (diff > 0 && newDisp > 0.0001) {
+                const movsSinLote = await this.movimientoRepository.find({
+                    where: {
+                        idinventario: invId,
+                        idlote: IsNull(),
+                        tipo_movimiento: In(['SALIDA_ORDEN', 'SALIDA_VENTA_DIRECTA']),
+                    },
+                    order: { fecha: 'ASC', id: 'ASC' },
+                });
+
+                for (const mov of movsSinLote) {
+                    if (newDisp <= 0.0001) break;
+                    const cantMov = Number(mov.cantidad || 0);
+                    if (cantMov <= 0) continue;
+
+                    if (cantMov <= newDisp + 0.0001) {
+                        mov.idlote = loteId;
+                        mov.costo_unitario = Number(row.detalle_costo || mov.costo_unitario || 0);
+                        await this.movimientoRepository.save(mov);
+                        newDisp = Math.max(0, Number((newDisp - cantMov).toFixed(4)));
+                    } else {
+                        const asignable = newDisp;
+                        mov.cantidad = Number((cantMov - asignable).toFixed(4));
+                        await this.movimientoRepository.save(mov);
+
+                        await this.movimientoRepository.save(
+                            this.movimientoRepository.create({
+                                idinventario: invId,
+                                idlote: loteId,
+                                tipo_movimiento: mov.tipo_movimiento,
+                                cantidad: asignable,
+                                costo_unitario: Number(row.detalle_costo || mov.costo_unitario || 0),
+                                precio_venta_unitario: Number(mov.precio_venta_unitario || 0),
+                                idorden_trabajo: mov.idorden_trabajo,
+                                iddetalle_orden_trabajo: mov.iddetalle_orden_trabajo,
+                                observaciones: mov.observaciones,
+                                idusuario: mov.idusuario,
+                            }),
+                        );
+                        newDisp = 0;
+                    }
+                }
+            }
+
+            const newEstado = newDisp > 0.0001 ? 'activo' : 'agotado';
+            await manager.query(
+                `UPDATE inventario_lotes
+                 SET cantidad_inicial = $1, cantidad_disponible = $2, costo_unitario = $3, estado = $4
+                 WHERE id = $5`,
+                [newInicial, newDisp, Number(row.detalle_costo || 0), newEstado, loteId],
+            );
+
+            // Actualizar también el movimiento ENTRADA_COMPRA asociado a este lote
+            await manager.query(
+                `UPDATE inventario_movimientos
+                 SET cantidad = $1, costo_unitario = $2
+                 WHERE idlote = $3 AND tipo_movimiento = 'ENTRADA_COMPRA'`,
+                [newInicial, Number(row.detalle_costo || 0), loteId],
+            );
+
+            inventariosConLoteActualizado.add(invId);
+        }
+
+        // 3. Recalcular inventario.entradas y cantidad_existente para ítems con compras activas que no cuadren
+        const comprasPorInv = await manager.query(`
+            SELECT
+                d.idinventario,
+                SUM(COALESCE(d.cantidad, 0)) AS total_compras
+            FROM detalle_material_pedido d
+            INNER JOIN material_pedido mp ON mp.id = d.idmaterial_pedido
+            WHERE mp.estado = 'activo'
+            GROUP BY d.idinventario
+        `);
+
+        for (const row of comprasPorInv) {
+            const invId = Number(row.idinventario);
+            const totalCompras = Number(Number(row.total_compras || 0).toFixed(4));
+            const inv = await this.inventarioRepository.findOneBy({ id: invId });
+            if (!inv) continue;
+
+            const currentEntradas = Number(inv.entradas || 0);
+            const expectedStock = Math.max(
+                0,
+                Number((Number(inv.stock_inicial || 0) + totalCompras - Number(inv.salidas || 0)).toFixed(4)),
+            );
+
+            if (
+                Math.abs(currentEntradas - totalCompras) > 0.0001 ||
+                Math.abs(Number(inv.cantidad_existente || 0) - expectedStock) > 0.0001 ||
+                inventariosConLoteActualizado.has(invId)
+            ) {
+                inv.entradas = totalCompras;
+                inv.cantidad_existente = expectedStock;
+                await this.inventarioRepository.save(inv);
+            }
         }
     }
 
@@ -230,6 +385,96 @@ export class InventarioService implements OnModuleInit {
         );
 
         return savedLote;
+    }
+
+    /**
+     * ACTUALIZAR INGRESO DE UN ITEM ESPECÍFICO DE COMPRA
+     * Sincroniza el lote asociado, el movimiento ENTRADA_COMPRA, inventario.entradas y cantidad_existente.
+     */
+    async actualizarIngresoDetalle(params: {
+        iddetalle_material_pedido: number;
+        idinventario: number;
+        oldCantidad: number;
+        newCantidad: number;
+        costo_unitario?: number;
+        precio_venta_sugerido?: number;
+    }) {
+        const oldCant = Number(params.oldCantidad || 0);
+        const newCant = Number(params.newCantidad || 0);
+        if (newCant <= 0) {
+            throw new BadRequestException('La cantidad del ítem de compra debe ser mayor a 0.');
+        }
+
+        const diff = Number((newCant - oldCant).toFixed(4));
+
+        // Buscar el lote asociado a este detalle (activo o agotado)
+        const lote = await this.loteRepository.findOne({
+            where: {
+                iddetalle_material_pedido: params.iddetalle_material_pedido,
+                estado: In(['activo', 'agotado']),
+            },
+        });
+
+        if (lote) {
+            const inicial = Number(lote.cantidad_inicial || 0);
+            const disponible = Number(lote.cantidad_disponible || 0);
+            const consumido = Math.max(0, Number((inicial - disponible).toFixed(4)));
+
+            if (newCant < consumido - 0.0001) {
+                const inv = await this.inventarioRepository.findOneBy({ id: lote.idinventario });
+                const nombreItem = inv?.descripcion || `Item #${lote.idinventario}`;
+                throw new BadRequestException(
+                    `No se puede reducir la cantidad de "${nombreItem}" a ${newCant} porque ya se consumieron ${consumido} unidades de este lote en órdenes de trabajo.`,
+                );
+            }
+
+            lote.cantidad_inicial = newCant;
+            lote.cantidad_disponible = Math.max(0, Number((newCant - consumido).toFixed(4)));
+            lote.estado = lote.cantidad_disponible > 0.0001 ? 'activo' : 'agotado';
+            if (params.costo_unitario !== undefined) {
+                lote.costo_unitario = Number(params.costo_unitario);
+            }
+            if (params.precio_venta_sugerido && Number(params.precio_venta_sugerido) > 0) {
+                lote.precio_venta_sugerido = Number(params.precio_venta_sugerido);
+            }
+            await this.loteRepository.save(lote);
+
+            // Actualizar el movimiento ENTRADA_COMPRA original de este lote
+            const movEntrada = await this.movimientoRepository.findOne({
+                where: { idlote: lote.id, tipo_movimiento: 'ENTRADA_COMPRA' },
+            });
+            if (movEntrada) {
+                movEntrada.cantidad = newCant;
+                if (params.costo_unitario !== undefined) {
+                    movEntrada.costo_unitario = Number(params.costo_unitario);
+                }
+                await this.movimientoRepository.save(movEntrada);
+            }
+        }
+
+        const inventario = await this.inventarioRepository.findOneBy({ id: params.idinventario });
+        if (inventario) {
+            if (diff !== 0) {
+                inventario.entradas = Math.max(0, Number((Number(inventario.entradas || 0) + diff).toFixed(4)));
+            }
+            if (params.costo_unitario !== undefined) {
+                inventario.precio_compra = Number(params.costo_unitario);
+            }
+            if (params.precio_venta_sugerido && Number(params.precio_venta_sugerido) > 0) {
+                inventario.precio_venta = Number(params.precio_venta_sugerido);
+            }
+            inventario.cantidad_existente = Math.max(
+                0,
+                Number(
+                    (
+                        Number(inventario.stock_inicial || 0) +
+                        Number(inventario.entradas || 0) -
+                        Number(inventario.salidas || 0)
+                    ).toFixed(4),
+                ),
+            );
+            await this.inventarioRepository.save(inventario);
+        }
     }
 
     /**
@@ -807,9 +1052,9 @@ export class InventarioService implements OnModuleInit {
      * Descuenta del stock de inventario, anula el lote asociado y registra movimiento en Kardex.
      */
     async revertirIngresoCompra(idmaterial_pedido: number) {
-        // 1. Buscar todos los lotes asociados a este pedido
+        // 1. Buscar todos los lotes asociados a este pedido (activos o ya agotados)
         const lotes = await this.loteRepository.find({
-            where: { idmaterial_pedido, estado: 'activo' },
+            where: { idmaterial_pedido, estado: In(['activo', 'agotado']) },
         });
 
         // 2. Verificar si alguno de los lotes ya tuvo consumos en órdenes de trabajo
@@ -903,7 +1148,7 @@ export class InventarioService implements OnModuleInit {
      */
     async revertirIngresoDetalle(iddetalle_material_pedido: number) {
         const lote = await this.loteRepository.findOne({
-            where: { iddetalle_material_pedido, estado: 'activo' },
+            where: { iddetalle_material_pedido, estado: In(['activo', 'agotado']) },
         });
 
         if (lote) {
