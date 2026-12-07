@@ -353,18 +353,25 @@ const OrdenesTrabajoList = () => {
         const hours = String(now.getHours()).padStart(2, '0');
         const minutes = String(now.getMinutes()).padStart(2, '0');
         const defaultDateTime = `${year}-${month}-${day}T${hours}:${minutes}`;
+        const tipoOrdenNombre = String(item.hoja_recepcion?.tipo_orden?.tipo_orden || (item.hoja_recepcion as any)?.tipo_orden || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase();
+        const esGarantia = tipoOrdenNombre.includes('garantia');
 
         Swal.fire({
-            title: 'Entregar Vehículo por Pagar',
+            title: esGarantia ? 'Entregar Vehículo (Garantía)' : 'Entregar Vehículo por Pagar',
             html: `
                 <div class="text-left space-y-3 p-1">
                     <p class="text-sm text-gray-600 dark:text-gray-300">
-                        El vehículo será entregado al cliente y saldrá del taller antes de liquidar el saldo pendiente.
+                        ${esGarantia
+                            ? 'Esta orden es de tipo <strong>Garantía</strong> (sin cobro al cliente). Al entregar el vehículo la orden pasará directamente a <strong>Orden Cerrada</strong>.'
+                            : 'El vehículo será entregado al cliente y saldrá del taller antes de liquidar el saldo pendiente.'}
                     </p>
                     <div class="p-3 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 rounded-lg text-xs space-y-1.5">
                         <div class="flex justify-between">
                             <span class="text-gray-600 dark:text-gray-400">Orden de Trabajo:</span>
-                            <span class="font-bold text-gray-900 dark:text-white">OT #${item.id}</span>
+                            <span class="font-bold text-gray-900 dark:text-white">OT #${String(item.hoja_recepcion?.nro || (item as any).nro_hoja || item.id_hoja_recepcion || item.id).padStart(6, '0')}</span>
                         </div>
                         <div class="flex justify-between">
                             <span class="text-gray-600 dark:text-gray-400">Vehículo:</span>
@@ -376,7 +383,9 @@ const OrdenesTrabajoList = () => {
                         </div>
                         <div class="flex justify-between pt-1 border-t border-indigo-200 dark:border-indigo-800">
                             <span class="font-semibold text-gray-700 dark:text-gray-300">Saldo Pendiente:</span>
-                            <span class="font-bold text-red-600 dark:text-red-400 text-sm">Bs ${saldoPendiente.toFixed(2)}</span>
+                            ${esGarantia
+                                ? '<span class="font-bold text-emerald-600 dark:text-emerald-400 text-sm">Sin cobro (Garantía)</span>'
+                                : `<span class="font-bold text-red-600 dark:text-red-400 text-sm">Bs ${saldoPendiente.toFixed(2)}</span>`}
                         </div>
                     </div>
                     <div class="mt-3">
@@ -413,11 +422,21 @@ const OrdenesTrabajoList = () => {
                         const fechaVal = dateInput.value;
                         Swal.close();
                         try {
-                            const updateData: any = {
-                                estado: 'entregado_por_pagar',
-                                fecha_entrega: fechaVal ? new Date(fechaVal) : new Date(),
-                                idusuario: "1"
-                            };
+                            const fechaEntregaObj = fechaVal ? new Date(fechaVal) : new Date();
+                            const updateData: any = esGarantia
+                                ? {
+                                    estado: 'cerrada',
+                                    cancelado: true,
+                                    saldo: 0,
+                                    fecha_entrega: fechaEntregaObj,
+                                    fecha_cancelado: fechaEntregaObj,
+                                    idusuario: "1"
+                                }
+                                : {
+                                    estado: 'entregado_por_pagar',
+                                    fecha_entrega: fechaEntregaObj,
+                                    idusuario: "1"
+                                };
 
                             await updateOrdenTrabajo(item.id, updateData);
 
@@ -427,7 +446,9 @@ const OrdenesTrabajoList = () => {
                             await Swal.fire({
                                 icon: 'success',
                                 title: '¡Vehículo Entregado!',
-                                text: 'La orden ha pasado al estado: Entregado por Pagar',
+                                text: esGarantia
+                                    ? 'Orden de Garantía entregada y cerrada (sin cobro al cliente)'
+                                    : 'La orden ha pasado al estado: Entregado por Pagar',
                                 timer: 1600,
                                 showConfirmButton: false
                             });
@@ -1246,15 +1267,26 @@ const OrdenesTrabajoList = () => {
                                     <td className="p-4 text-gray-700 dark:text-gray-200 text-sm">
                                         {(() => {
                                             const tipo = item.hoja_recepcion?.tipo_orden?.tipo_orden || (item.hoja_recepcion as any)?.tipo_orden || 'Particular';
-                                            const isSeguro = String(tipo).toLowerCase().includes('seguro');
+                                            const tipoNorm = String(tipo).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+                                            const isSeguro = tipoNorm.includes('seguro');
+                                            const isGarantia = tipoNorm.includes('garantia');
                                             return (
-                                                <span className={`px-2 py-0.5 rounded text-xs font-semibold ${
-                                                    isSeguro
-                                                        ? 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400 border border-orange-200 dark:border-orange-800'
-                                                        : 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 border border-blue-200 dark:border-blue-800'
-                                                }`}>
-                                                    {tipo}
-                                                </span>
+                                                <div className="flex flex-col items-start gap-0.5">
+                                                    <span className={`px-2 py-0.5 rounded text-xs font-semibold ${
+                                                        isGarantia
+                                                            ? 'bg-teal-100 text-teal-700 dark:bg-teal-900/30 dark:text-teal-300 border border-teal-200 dark:border-teal-800'
+                                                            : isSeguro
+                                                            ? 'bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400 border border-orange-200 dark:border-orange-800'
+                                                            : 'bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400 border border-blue-200 dark:border-blue-800'
+                                                    }`}>
+                                                        {tipo}
+                                                    </span>
+                                                    {isGarantia && (
+                                                        <span className="text-[10px] font-medium text-teal-600 dark:text-teal-400">
+                                                            Sin cobro
+                                                        </span>
+                                                    )}
+                                                </div>
                                             );
                                         })()}
                                     </td>

@@ -1524,12 +1524,14 @@ const OrdenTrabajoDetalles = ({ ordenId, localDetalles, onAddLocal, onUpdateLoca
             html: `
                 <div class="text-left space-y-3 p-1">
                     <p class="text-sm text-gray-600 dark:text-gray-300">
-                        El vehículo saldrá del taller antes de liquidar el saldo pendiente.
+                        ${String(orden.hoja_recepcion?.tipo_orden?.tipo_orden || (orden as any).particular_seguro || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().includes('garantia')
+                            ? 'Esta orden es de tipo <strong>Garantía</strong> (sin cobro al cliente). Al entregar el vehículo la orden pasará directamente a <strong>Orden Cerrada</strong>.'
+                            : 'El vehículo saldrá del taller antes de liquidar el saldo pendiente.'}
                     </p>
                     <div class="p-3 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 rounded-lg text-xs space-y-1.5">
                         <div class="flex justify-between">
                             <span class="text-gray-600 dark:text-gray-400">Orden de Trabajo:</span>
-                            <span class="font-bold text-gray-900 dark:text-white">OT #${orden.id}</span>
+                            <span class="font-bold text-gray-900 dark:text-white">OT #${String(orden.hoja_recepcion?.nro || (orden as any).nro_hoja || orden.id_hoja_recepcion || orden.id).padStart(6, '0')}</span>
                         </div>
                         <div class="flex justify-between">
                             <span class="text-gray-600 dark:text-gray-400">Vehículo:</span>
@@ -1541,7 +1543,9 @@ const OrdenTrabajoDetalles = ({ ordenId, localDetalles, onAddLocal, onUpdateLoca
                         </div>
                         <div class="flex justify-between pt-1 border-t border-indigo-200 dark:border-indigo-800">
                             <span class="font-semibold text-gray-700 dark:text-gray-300">Saldo Pendiente:</span>
-                            <span class="font-bold text-red-600 dark:text-red-400 text-sm">Bs ${saldoPendiente.toFixed(2)}</span>
+                            ${String(orden.hoja_recepcion?.tipo_orden?.tipo_orden || (orden as any).particular_seguro || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().includes('garantia')
+                                ? '<span class="font-bold text-emerald-600 dark:text-emerald-400 text-sm">Sin cobro (Garantía)</span>'
+                                : `<span class="font-bold text-red-600 dark:text-red-400 text-sm">Bs ${saldoPendiente.toFixed(2)}</span>`}
                         </div>
                     </div>
                     <div class="mt-3">
@@ -1578,11 +1582,26 @@ const OrdenTrabajoDetalles = ({ ordenId, localDetalles, onAddLocal, onUpdateLoca
                         const fechaVal = dateInput.value;
                         Swal.close();
                         try {
-                            const updateData: any = {
-                                estado: 'entregado_por_pagar',
-                                fecha_entrega: fechaVal ? new Date(fechaVal) : new Date(),
-                                idusuario: "1"
-                            };
+                            const esGarantia = String(orden.hoja_recepcion?.tipo_orden?.tipo_orden || (orden as any).particular_seguro || '')
+                                .normalize('NFD')
+                                .replace(/[\u0300-\u036f]/g, '')
+                                .toLowerCase()
+                                .includes('garantia');
+                            const fechaEntregaObj = fechaVal ? new Date(fechaVal) : new Date();
+                            const updateData: any = esGarantia
+                                ? {
+                                    estado: 'cerrada',
+                                    cancelado: true,
+                                    saldo: 0,
+                                    fecha_entrega: fechaEntregaObj,
+                                    fecha_cancelado: fechaEntregaObj,
+                                    idusuario: "1"
+                                }
+                                : {
+                                    estado: 'entregado_por_pagar',
+                                    fecha_entrega: fechaEntregaObj,
+                                    idusuario: "1"
+                                };
 
                             await updateOrdenTrabajo(Number(activeId), updateData);
                             setOrden(prev => prev ? { ...prev, ...updateData } : prev);
@@ -1590,7 +1609,9 @@ const OrdenTrabajoDetalles = ({ ordenId, localDetalles, onAddLocal, onUpdateLoca
                             await Swal.fire({
                                 icon: 'success',
                                 title: '¡Vehículo Entregado!',
-                                text: 'La orden ha pasado al estado: Entregado por Pagar',
+                                text: esGarantia
+                                    ? 'Orden de Garantía entregada y cerrada (sin cobro al cliente)'
+                                    : 'La orden ha pasado al estado: Entregado por Pagar',
                                 timer: 1600,
                                 showConfirmButton: false
                             });

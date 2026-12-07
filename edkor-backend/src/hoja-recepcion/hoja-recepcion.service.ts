@@ -379,6 +379,31 @@ export class HojaRecepcionService {
           saved.id,
         ],
       );
+
+      // Si se cambió el tipo de orden, sincronizar saldo en la orden de trabajo (Garantía no se cobra al cliente)
+      if (updateHojaRecepcionDto.tipo_orden_id !== undefined) {
+        const tipoRows = await this.hojaRecepcionRepository.manager.query(
+          `SELECT tipo_orden FROM tipo_orden WHERE id = $1 LIMIT 1`,
+          [saved.tipo_orden_id],
+        );
+        const tipoNombre = String(tipoRows?.[0]?.tipo_orden || '')
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .toLowerCase();
+        if (tipoNombre.includes('garantia')) {
+          await this.hojaRecepcionRepository.manager.query(
+            `UPDATE ordenes_trabajo SET saldo = 0 WHERE id_hoja_recepcion = $1`,
+            [saved.id],
+          );
+        } else {
+          await this.hojaRecepcionRepository.manager.query(
+            `UPDATE ordenes_trabajo
+             SET saldo = GREATEST(0, ROUND((COALESCE(total, 0) - COALESCE(total_pagado, 0))::numeric, 2))
+             WHERE id_hoja_recepcion = $1 AND cancelado = false`,
+            [saved.id],
+          );
+        }
+      }
     } catch (err) {
       console.error('Error syncing OrdenTrabajo from HojaRecepcion update:', err);
     }

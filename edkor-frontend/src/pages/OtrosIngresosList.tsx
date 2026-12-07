@@ -37,9 +37,8 @@ const OtrosIngresosList: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedTipo, setSelectedTipo] = useState<string>("");
   const [selectedMoneda, setSelectedMoneda] = useState<string>("");
-  const [selectedDateFilter, setSelectedDateFilter] = useState<
-    "todos" | "hoy" | "ayer" | "semana"
-  >("todos");
+  const [fechaDesde, setFechaDesde] = useState<string>("");
+  const [fechaHasta, setFechaHasta] = useState<string>("");
 
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 10;
@@ -159,28 +158,10 @@ const OtrosIngresosList: React.FC = () => {
       return false;
     }
 
-    if (selectedDateFilter !== "todos") {
-      const todayStr = getLocalDateString(new Date());
-      const yesterdayDate = new Date();
-      yesterdayDate.setDate(yesterdayDate.getDate() - 1);
-      const yesterdayStr = getLocalDateString(yesterdayDate);
-
-      const now = new Date();
-      const dayOfWeek = now.getDay();
-      const diffToMonday = dayOfWeek === 0 ? 6 : dayOfWeek - 1;
-      const mondayDate = new Date(now);
-      mondayDate.setDate(now.getDate() - diffToMonday);
-      const mondayStr = getLocalDateString(mondayDate);
-
+    if (fechaDesde || fechaHasta) {
       const itemDate = getLocalDateString(item.fecha || (item as any).created_at);
-
-      if (selectedDateFilter === "hoy" && itemDate !== todayStr) return false;
-      if (selectedDateFilter === "ayer" && itemDate !== yesterdayStr) return false;
-      if (
-        selectedDateFilter === "semana" &&
-        (itemDate < mondayStr || itemDate > todayStr)
-      )
-        return false;
+      if (fechaDesde && itemDate < fechaDesde) return false;
+      if (fechaHasta && itemDate > fechaHasta) return false;
     }
 
     return true;
@@ -254,8 +235,16 @@ const OtrosIngresosList: React.FC = () => {
     doc.setFont("helvetica", "normal");
     doc.setFontSize(8);
     doc.setTextColor(100, 116, 139);
+    const fechaFiltroTexto =
+      fechaDesde && fechaHasta
+        ? `${fechaDesde} al ${fechaHasta}`
+        : fechaDesde
+        ? `Desde ${fechaDesde}`
+        : fechaHasta
+        ? `Hasta ${fechaHasta}`
+        : "TODAS";
     doc.text(
-      `Filtros aplicados: ${selectedTipo || "Todos los tipos"} | Moneda: ${selectedMoneda || "Todas"} | Fecha: ${selectedDateFilter.toUpperCase()}`,
+      `Filtros aplicados: ${selectedTipo || "Todos los tipos"} | Moneda: ${selectedMoneda || "Todas"} | Fecha: ${fechaFiltroTexto}`,
       margin,
       17
     );
@@ -514,79 +503,52 @@ const OtrosIngresosList: React.FC = () => {
             </select>
           </div>
 
-          {/* Filtro Rápido de Fechas: Todas, Hoy, Ayer, Esta Semana */}
-          <div className="flex items-center gap-1 bg-gray-100 dark:bg-gray-800 p-1 rounded-lg border border-gray-200 dark:border-gray-700 w-full sm:w-auto justify-center">
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedDateFilter("todos");
-                setCurrentPage(1);
-              }}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-all cursor-pointer ${
-                selectedDateFilter === "todos"
-                  ? "bg-white dark:bg-gray-700 text-blue-600 dark:text-blue-400 shadow-xs"
-                  : "text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"
-              }`}
-            >
-              Todas
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedDateFilter("hoy");
-                setCurrentPage(1);
-              }}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-all cursor-pointer ${
-                selectedDateFilter === "hoy"
-                  ? "bg-blue-600 text-white shadow-xs font-bold"
-                  : "text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"
-              }`}
-              title="Ingresos registrados hoy"
-            >
-              Hoy
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedDateFilter("ayer");
-                setCurrentPage(1);
-              }}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-all cursor-pointer ${
-                selectedDateFilter === "ayer"
-                  ? "bg-blue-600 text-white shadow-xs font-bold"
-                  : "text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"
-              }`}
-              title="Ingresos registrados ayer"
-            >
-              Ayer
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedDateFilter("semana");
-                setCurrentPage(1);
-              }}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-all cursor-pointer ${
-                selectedDateFilter === "semana"
-                  ? "bg-blue-600 text-white shadow-xs font-bold"
-                  : "text-gray-600 dark:text-gray-400 hover:text-gray-900 dark:hover:text-white"
-              }`}
-              title="Ingresos de esta semana"
-            >
-              Esta Semana
-            </button>
+          {/* Filtro por Rango de Fechas: Desde - Hasta */}
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+            <div className="flex items-center gap-1.5">
+              <label className="text-xs font-semibold text-gray-600 dark:text-gray-300 whitespace-nowrap">
+                Desde:
+              </label>
+              <input
+                type="date"
+                value={fechaDesde}
+                onChange={(e) => {
+                  setFechaDesde(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className="px-2.5 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent shadow-xs transition-all text-sm"
+                title="Fecha desde"
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <label className="text-xs font-semibold text-gray-600 dark:text-gray-300 whitespace-nowrap">
+                Hasta:
+              </label>
+              <input
+                type="date"
+                value={fechaHasta}
+                onChange={(e) => {
+                  setFechaHasta(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className="px-2.5 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-white focus:ring-2 focus:ring-blue-500 focus:border-transparent shadow-xs transition-all text-sm"
+                title="Fecha hasta"
+              />
+            </div>
           </div>
 
           {(searchTerm ||
             selectedTipo ||
             selectedMoneda ||
-            selectedDateFilter !== "todos") && (
+            fechaDesde ||
+            fechaHasta) && (
             <button
               onClick={() => {
                 setSearchTerm("");
                 setSelectedTipo("");
                 setSelectedMoneda("");
-                setSelectedDateFilter("todos");
+                setFechaDesde("");
+                setFechaHasta("");
                 setCurrentPage(1);
               }}
               className="px-3 py-2 text-xs font-medium text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-900/30 hover:bg-red-100 dark:hover:bg-red-900/50 rounded-lg transition-colors border border-red-200 dark:border-red-800 flex items-center gap-1 cursor-pointer shrink-0"

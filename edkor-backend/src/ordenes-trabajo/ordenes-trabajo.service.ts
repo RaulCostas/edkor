@@ -69,7 +69,18 @@ export class OrdenesTrabajoService {
                 descuento: ordenData.descuento ?? 0,
                 total: ordenData.total ?? 0,
                 total_pagado: 0,
-                saldo: ordenData.total ?? 0,
+                saldo: await (async () => {
+                    if (ordenData.id_hoja_recepcion) {
+                        const tipoRows = await transactionalEntityManager.query(
+                            `SELECT t.tipo_orden FROM hoja_recepcion hr LEFT JOIN tipo_orden t ON t.id = hr.tipo_orden_id WHERE hr.id = $1 LIMIT 1`,
+                            [ordenData.id_hoja_recepcion],
+                        );
+                        if (this.isTipoOrdenGarantia(tipoRows?.[0]?.tipo_orden)) {
+                            return 0;
+                        }
+                    }
+                    return ordenData.total ?? 0;
+                })(),
                 facturado: Boolean(ordenData.facturado ?? raw.facturado),
                 nro_factura: ordenData.nro_factura ?? raw.nro_factura ?? null,
                 fecha_facturado: (ordenData.fecha_facturado ?? raw.fecha_facturado) ? String(ordenData.fecha_facturado ?? raw.fecha_facturado).split('T')[0] : null,
@@ -165,6 +176,16 @@ export class OrdenesTrabajoService {
             relations: ['hoja_recepcion', 'hoja_recepcion.tipo_orden', 'hoja_recepcion.seguro', 'hoja_recepcion.inspector', 'marca_auto', 'usuario'],
             order: { fecha_registro: 'DESC' }
         });
+    }
+
+    private isTipoOrdenGarantia(tipoOrden?: string | null): boolean {
+        if (!tipoOrden) return false;
+        const normalized = tipoOrden
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .trim();
+        return normalized.includes('garantia');
     }
 
     private mapOrdenEstadoToHojaEstado(ordenEstado?: string): string {
@@ -358,6 +379,19 @@ export class OrdenesTrabajoService {
         if (updateData.estado && updateData.estado.toLowerCase().includes('entregad')) {
             if (!updateData.fecha_entrega && !existingOrden?.fecha_entrega) {
                 updateData.fecha_entrega = new Date();
+            }
+        }
+
+        // Si la orden es de tipo Garantía, no se cobra al cliente (saldo = 0 y al entregar pasa directamente a cerrada)
+        const esGarantia = this.isTipoOrdenGarantia(
+            existingOrden?.hoja_recepcion?.tipo_orden?.tipo_orden || (existingOrden as any)?.particular_seguro,
+        );
+        if (esGarantia) {
+            updateData.saldo = 0;
+            if (updateData.estado && updateData.estado.toLowerCase().includes('entregad')) {
+                updateData.estado = 'cerrada';
+                updateData.cancelado = true;
+                updateData.fecha_cancelado = updateData.fecha_entrega || existingOrden?.fecha_entrega || new Date();
             }
         }
 
@@ -970,7 +1004,9 @@ export class OrdenesTrabajoService {
                 descuento: descuentoOrden,
                 ingreso_neto_orden: ingresoNetoOrden,
                 total_pagado_cliente: totalPagadoCliente,
-                saldo_cliente: Number(Math.max(0, ingresoNetoOrden - totalPagadoCliente).toFixed(2)),
+                saldo_cliente: this.isTipoOrdenGarantia(orden.hoja_recepcion?.tipo_orden?.tipo_orden)
+                    ? 0
+                    : Number(Math.max(0, ingresoNetoOrden - totalPagadoCliente).toFixed(2)),
                 costo_mecanicos: totalPagoMecanicos,
                 costo_mecanicos_pagado: totalPagoMecanicosPagado,
                 costo_mecanicos_pendiente: totalPagoMecanicosPendiente,

@@ -135,14 +135,62 @@ export class PagoOrdenService implements OnModuleInit {
                 SET fecha_cancelado = COALESCE(fecha_registro, CURRENT_TIMESTAMP)
                 WHERE cancelado = true AND fecha_cancelado IS NULL;
             `);
+
+            // Órdenes de tipo Garantía no se cobran al cliente: saldo = 0 y si ya fueron entregadas pasarlas a cerrada
+            await this.ordenTrabajoRepository.manager.query(`
+                UPDATE ordenes_trabajo ot
+                SET
+                    saldo = 0,
+                    estado = CASE
+                        WHEN LOWER(COALESCE(ot.estado, '')) IN ('entregado', 'entregado_con_saldo', 'entregado_por_pagar')
+                        THEN 'cerrada'
+                        ELSE ot.estado
+                    END,
+                    cancelado = CASE
+                        WHEN LOWER(COALESCE(ot.estado, '')) IN ('entregado', 'entregado_con_saldo', 'entregado_por_pagar')
+                        THEN true
+                        ELSE ot.cancelado
+                    END,
+                    fecha_cancelado = CASE
+                        WHEN LOWER(COALESCE(ot.estado, '')) IN ('entregado', 'entregado_con_saldo', 'entregado_por_pagar') AND ot.fecha_cancelado IS NULL
+                        THEN COALESCE(ot.fecha_entrega, CURRENT_TIMESTAMP)
+                        ELSE ot.fecha_cancelado
+                    END
+                FROM hoja_recepcion hr
+                INNER JOIN tipo_orden t ON t.id = hr.tipo_orden_id
+                WHERE ot.id_hoja_recepcion = hr.id
+                  AND LOWER(TRANSLATE(COALESCE(t.tipo_orden, ''), 'áéíóúÁÉÍÓÚ', 'aeiouAEIOU')) LIKE '%garantia%';
+            `);
         } catch (err) {
             console.error('Error sincronizando saldo y total_pagado en ordenes_trabajo:', err);
         }
     }
 
+    private isTipoOrdenGarantia(tipoOrden?: string | null): boolean {
+        if (!tipoOrden) return false;
+        const normalized = tipoOrden
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase()
+            .trim();
+        return normalized.includes('garantia');
+    }
+
     async updateOrdenCanceladoStatus(idorden_trabajo: number): Promise<void> {
-        const orden = await this.ordenTrabajoRepository.findOne({ where: { id: idorden_trabajo } });
+        const orden = await this.ordenTrabajoRepository.findOne({
+            where: { id: idorden_trabajo },
+            relations: ['hoja_recepcion', 'hoja_recepcion.tipo_orden'],
+        });
         if (!orden) return;
+
+        const esGarantia = this.isTipoOrdenGarantia(
+            orden.hoja_recepcion?.tipo_orden?.tipo_orden || (orden as any).particular_seguro,
+        );
+        if (esGarantia) {
+            orden.saldo = 0;
+            await this.ordenTrabajoRepository.save(orden);
+            return;
+        }
 
         const pagos = await this.pagoOrdenRepository.find({ where: { idorden_trabajo } });
 
@@ -316,6 +364,15 @@ export class PagoOrdenService implements OnModuleInit {
         const ordenesConSaldo: any[] = [];
 
         for (const orden of ordenes) {
+            // Excluir órdenes de tipo Garantía (no se cobran al cliente)
+            const tipoOrdenNombre =
+                orden.hoja_recepcion?.tipo_orden?.tipo_orden ||
+                (orden as any).particular_seguro ||
+                '';
+            if (this.isTipoOrdenGarantia(tipoOrdenNombre)) {
+                continue;
+            }
+
             const pagos = pagosPorOrden.get(orden.id) || [];
             
             let totalPagado = Number(orden.total_pagado ?? 0);
