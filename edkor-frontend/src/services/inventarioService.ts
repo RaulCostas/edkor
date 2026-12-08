@@ -2,6 +2,7 @@ import api from "./api";
 import type {
   CreateInventarioData,
   Inventario,
+  InventarioLoteActivo,
   UpdateInventarioData,
 } from "../types/inventario";
 
@@ -9,6 +10,15 @@ const ENDPOINT = "/inventario";
 
 export const getInventarios = async (): Promise<Inventario[]> => {
   const response = await api.get(ENDPOINT);
+  return response.data;
+};
+
+export const getLotesActivosInventario = async (
+  idinventario?: number,
+): Promise<InventarioLoteActivo[]> => {
+  const response = await api.get(`${ENDPOINT}/lotes/activos`, {
+    params: idinventario ? { idinventario } : undefined,
+  });
   return response.data;
 };
 

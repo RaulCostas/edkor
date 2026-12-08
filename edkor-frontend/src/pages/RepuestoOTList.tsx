@@ -11,6 +11,10 @@ import {
   CheckCircle2,
   Save,
   Hash,
+  Layers,
+  Tag,
+  Calendar,
+  Building2,
 } from "lucide-react";
 import Pagination from "../components/Pagination";
 import Swal from "sweetalert2";
@@ -20,11 +24,54 @@ import {
   deleteCargaRepuesto,
   updateCargaRepuesto,
 } from "../services/repuestoOTService";
+import { getLotesActivosInventario } from "../services/inventarioService";
 import type { DetalleOrdenTrabajo } from "../types/detalleOrdenTrabajo";
+import type { InventarioLoteActivo } from "../types/inventario";
 import { exportStandardPDF } from "../utils/pdfExportHelper";
 import { StandardExportToolbar } from "../components/common/StandardExportToolbar";
 import { StandardPrintHeader, StandardPrintFooter } from "../components/common/StandardPrintHeader";
 import ManualModal, { type ManualSection } from "../components/ManualModal";
+
+const formatFechaCorta = (fechaStr?: string | null): string => {
+  if (!fechaStr) return "-";
+  const datePart = String(fechaStr).split("T")[0];
+  const parts = datePart.split("-");
+  if (parts.length === 3) {
+    return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  }
+  const d = new Date(fechaStr);
+  return isNaN(d.getTime()) ? "-" : d.toLocaleDateString("es-BO");
+};
+
+const getCargaCostoUnitario = (carga: DetalleOrdenTrabajo): number => {
+  if (carga.costo_unitario_compra !== undefined && carga.costo_unitario_compra !== null) {
+    return Number(carga.costo_unitario_compra);
+  }
+  const cant = Number(carga.cantidad || 1);
+  if (Number(carga.total_costo || 0) > 0 && cant > 0) {
+    return Number((Number(carga.total_costo) / cant).toFixed(2));
+  }
+  return Number(carga.inventario?.precio_compra || 0);
+};
+
+const getCargaCostoTotal = (carga: DetalleOrdenTrabajo): number => {
+  if (carga.costo_total_compra !== undefined && carga.costo_total_compra !== null) {
+    return Number(carga.costo_total_compra);
+  }
+  if (Number(carga.total_costo || 0) > 0) {
+    return Number(Number(carga.total_costo).toFixed(2));
+  }
+  return Number((getCargaCostoUnitario(carga) * Number(carga.cantidad || 1)).toFixed(2));
+};
+
+const getCargaLotesLabel = (carga: DetalleOrdenTrabajo): string => {
+  const lotes = carga.lotes_consumidos || [];
+  if (lotes.length === 0) return "-";
+  const labels = Array.from(
+    new Set(lotes.map((l) => l.nro_lote || (l.idlote ? `LOTE-${l.idlote}` : "Sin lote")))
+  );
+  return labels.join(", ");
+};
 
 const RepuestoOTList = () => {
   const navigate = useNavigate();
@@ -44,6 +91,9 @@ const RepuestoOTList = () => {
   const [editingCarga, setEditingCarga] = useState<DetalleOrdenTrabajo | null>(null);
   const [editCantidad, setEditCantidad] = useState<string>("1");
   const [editObservaciones, setEditObservaciones] = useState<string>("");
+  const [editLotesDisponibles, setEditLotesDisponibles] = useState<InventarioLoteActivo[]>([]);
+  const [editSelectedLoteId, setEditSelectedLoteId] = useState<string>("");
+  const [loadingEditLotes, setLoadingEditLotes] = useState(false);
   const [savingEdit, setSavingEdit] = useState(false);
 
   const fetchCargas = async () => {
@@ -67,7 +117,7 @@ const RepuestoOTList = () => {
     fetchCargas();
   }, []);
 
-  const handleOpenEdit = (carga: DetalleOrdenTrabajo) => {
+  const handleOpenEdit = async (carga: DetalleOrdenTrabajo) => {
     const est = (carga.orden_trabajo?.estado || "").toLowerCase();
     if (
       est.includes("cerrad") ||
@@ -87,7 +137,61 @@ const RepuestoOTList = () => {
     setEditingCarga(carga);
     setEditCantidad(String(carga.cantidad));
     setEditObservaciones(carga.observaciones || "");
+    const consumosActuales = carga.lotes_consumidos || [];
+    const currentLoteId =
+      consumosActuales.length === 1 && consumosActuales[0].idlote
+        ? String(consumosActuales[0].idlote)
+        : "";
+    setEditSelectedLoteId(currentLoteId);
+    setEditLotesDisponibles([]);
     setEditModalOpen(true);
+
+    const invId = carga.id_inventario || carga.inventario?.id;
+    if (invId) {
+      try {
+        setLoadingEditLotes(true);
+        const activos = await getLotesActivosInventario(Number(invId));
+        const mapById = new Map<number, InventarioLoteActivo>();
+        for (const l of activos) {
+          mapById.set(l.id, { ...l });
+        }
+        // Sumar al disponible lo consumido por esta misma carga (porque al editar se reintegra primero)
+        for (const c of consumosActuales) {
+          if (!c.idlote) continue;
+          const existing = mapById.get(c.idlote);
+          if (existing) {
+            existing.cantidad_disponible = Number(
+              (Number(existing.cantidad_disponible || 0) + Number(c.cantidad || 0)).toFixed(4)
+            );
+          } else {
+            mapById.set(c.idlote, {
+              id: c.idlote,
+              idinventario: Number(invId),
+              nro_lote: c.nro_lote || `LOTE-${c.idlote}`,
+              fecha_ingreso: c.fecha_ingreso || "",
+              fecha_pedido: c.fecha_pedido || null,
+              cantidad_inicial: Number(c.cantidad || 0),
+              cantidad_disponible: Number(
+                (Number(c.lote_cantidad_disponible || 0) + Number(c.cantidad || 0)).toFixed(4)
+              ),
+              costo_unitario: Number(c.costo_unitario || 0),
+              precio_venta_sugerido: 0,
+              estado: "activo",
+              proveedor_nombre: c.proveedor_nombre || null,
+            });
+          }
+        }
+        const merged = Array.from(mapById.values()).sort((a, b) => a.id - b.id);
+        setEditLotesDisponibles(merged);
+        if (!currentLoteId && merged.length === 1) {
+          setEditSelectedLoteId(String(merged[0].id));
+        }
+      } catch (err) {
+        console.error("Error cargando lotes del repuesto:", err);
+      } finally {
+        setLoadingEditLotes(false);
+      }
+    }
   };
 
   const handleSaveEdit = async () => {
@@ -101,9 +205,19 @@ const RepuestoOTList = () => {
 
     const stockActual = Number(editingCarga.inventario?.cantidad_existente || 0);
     const cantAnterior = Number(editingCarga.cantidad || 0);
-    const maxDisponible = stockActual + cantAnterior;
+    const maxDisponible = Number((stockActual + cantAnterior).toFixed(4));
 
-    if (cantVal > maxDisponible) {
+    const loteElegido = editLotesDisponibles.find((l) => String(l.id) === editSelectedLoteId) || null;
+    if (loteElegido && cantVal > Number(loteElegido.cantidad_disponible || 0) + 0.0001) {
+      Swal.fire({
+        icon: "error",
+        title: "Stock Insuficiente en Lote",
+        text: `La cantidad ingresada (${cantVal}) supera el saldo disponible del lote ${loteElegido.nro_lote} (${loteElegido.cantidad_disponible}).`,
+      });
+      return;
+    }
+
+    if (cantVal > maxDisponible + 0.0001) {
       Swal.fire({
         icon: "error",
         title: "Stock Insuficiente",
@@ -112,32 +226,23 @@ const RepuestoOTList = () => {
       return;
     }
 
-    const precioCompra = Number(editingCarga.inventario?.precio_compra || 0);
+    const precioCompra = loteElegido
+      ? Number(loteElegido.costo_unitario || 0)
+      : getCargaCostoUnitario(editingCarga);
     const totalCostoCalc = Number((precioCompra * cantVal).toFixed(2));
 
     try {
       setSavingEdit(true);
       await updateCargaRepuesto(editingCarga.id, {
         cantidad: cantVal,
+        idlote: loteElegido ? Number(loteElegido.id) : undefined,
         observaciones: editObservaciones.trim() || undefined,
         total_costo: totalCostoCalc,
       });
 
-      setCargas((prev) =>
-        prev.map((c) =>
-          c.id === editingCarga.id
-            ? {
-                ...c,
-                cantidad: cantVal,
-                observaciones: editObservaciones.trim() || undefined,
-                total_costo: totalCostoCalc,
-              }
-            : c
-        )
-      );
-
       setEditModalOpen(false);
       setEditingCarga(null);
+      await fetchCargas();
 
       await Swal.fire({
         icon: "success",
@@ -146,9 +251,9 @@ const RepuestoOTList = () => {
         showConfirmButton: false,
         timer: 1500,
       });
-    } catch (error) {
+    } catch (error: any) {
       console.error("Error al actualizar carga:", error);
-      Swal.fire("Error", "No se pudo actualizar el repuesto", "error");
+      Swal.fire("Error", error?.response?.data?.message || "No se pudo actualizar el repuesto", "error");
     } finally {
       setSavingEdit(false);
     }
@@ -264,7 +369,10 @@ const RepuestoOTList = () => {
         'Cliente': ot?.cliente_nombre || '-',
         'Repuesto / Insumo': inv?.descripcion || carga.detalle || '-',
         'Código': inv?.codigo || '-',
+        'Lote': getCargaLotesLabel(carga),
+        'P. Compra Unit. (Bs)': getCargaCostoUnitario(carga).toFixed(2),
         'Cantidad': carga.cantidad,
+        'Costo Total (Bs)': getCargaCostoTotal(carga).toFixed(2),
         'Estado OT': (ot?.estado || '-').toUpperCase()
       };
     }));
@@ -286,10 +394,13 @@ const RepuestoOTList = () => {
       totalRecordsLabel: 'Despachos Registrados',
       filename: `Repuestos_OT_${new Date().toISOString().split('T')[0]}.pdf`,
       tableOptions: {
-        head: [['#', 'OT', 'Fecha', 'Placa', 'Vehículo / Cliente', 'Repuesto Asignado', 'Cant.', 'Estado OT']],
+        head: [['#', 'OT', 'Fecha', 'Placa', 'Vehículo / Cliente', 'Repuesto Asignado', 'Lote / P. Compra', 'Cant.', 'Costo Total', 'Estado OT']],
         body: filteredCargas.map((carga, idx) => {
           const ot = carga.orden_trabajo;
           const inv = carga.inventario;
+          const loteLbl = getCargaLotesLabel(carga);
+          const pCompra = getCargaCostoUnitario(carga);
+          const costoTot = getCargaCostoTotal(carga);
           return [
             idx + 1,
             ot?.id ? `#${String(ot.id).padStart(6, '0')}` : '-',
@@ -297,19 +408,23 @@ const RepuestoOTList = () => {
             ot?.vehiculo_placa || '-',
             `${ot?.marca_auto?.marca || ot?.vehiculo_marca || ''} - ${ot?.cliente_nombre || ''}`.trim(),
             inv?.codigo ? `[${inv.codigo}] ${inv.descripcion || carga.detalle}` : (inv?.descripcion || carga.detalle || '-'),
+            `${loteLbl !== '-' ? `${loteLbl}\n` : ''}Bs. ${pCompra.toFixed(2)}`,
             carga.cantidad,
+            `Bs. ${costoTot.toFixed(2)}`,
             (ot?.estado || '-').toUpperCase()
           ];
         }),
         columnStyles: {
           0: { halign: 'center', cellWidth: 8 },
-          1: { halign: 'center', cellWidth: 20, fontStyle: 'bold' },
-          2: { halign: 'center', cellWidth: 20 },
-          3: { halign: 'center', cellWidth: 20, fontStyle: 'bold' },
-          4: { cellWidth: 45 },
+          1: { halign: 'center', cellWidth: 18, fontStyle: 'bold' },
+          2: { halign: 'center', cellWidth: 18 },
+          3: { halign: 'center', cellWidth: 18, fontStyle: 'bold' },
+          4: { cellWidth: 38 },
           5: { cellWidth: 'auto', fontStyle: 'bold' },
-          6: { halign: 'center', cellWidth: 16, fontStyle: 'bold' },
-          7: { halign: 'center', cellWidth: 22, fontSize: 6.5, fontStyle: 'bold' }
+          6: { halign: 'center', cellWidth: 28 },
+          7: { halign: 'center', cellWidth: 12, fontStyle: 'bold' },
+          8: { halign: 'right', cellWidth: 22, fontStyle: 'bold' },
+          9: { halign: 'center', cellWidth: 22, fontSize: 6.5, fontStyle: 'bold' }
         }
       }
     });
@@ -464,8 +579,14 @@ const RepuestoOTList = () => {
                   <th className="p-4 text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                     Repuesto Asignado
                   </th>
+                  <th className="p-4 text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
+                    Lote / P. Compra
+                  </th>
                   <th className="p-4 text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider text-center">
                     Cant.
+                  </th>
+                  <th className="p-4 text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider text-right">
+                    Costo Total
                   </th>
                   <th className="p-4 text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                     Estado OT
@@ -478,14 +599,14 @@ const RepuestoOTList = () => {
               <tbody className="divide-y divide-gray-100 dark:divide-gray-700">
                 {loading ? (
                   <tr>
-                    <td colSpan={10} className="p-8 text-center text-gray-500">
+                    <td colSpan={12} className="p-8 text-center text-gray-500">
                       Cargando repuestos asignados...
                     </td>
                   </tr>
                 ) : filteredCargas.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={10}
+                      colSpan={12}
                       className="p-8 text-center text-gray-500 dark:text-gray-400"
                     >
                       <div className="flex flex-col items-center gap-2">
@@ -557,10 +678,36 @@ const RepuestoOTList = () => {
                             )}
                           </div>
                         </td>
+                        <td className="p-4 text-sm">
+                          <div className="flex flex-col gap-0.5">
+                            <span className="inline-flex items-center gap-1 w-fit px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-900 dark:text-amber-200 font-mono text-xs font-bold border border-amber-200 dark:border-amber-800 whitespace-nowrap">
+                              <Tag className="w-3 h-3" />
+                              Bs. {getCargaCostoUnitario(carga).toFixed(2)}
+                            </span>
+                            {carga.lotes_consumidos && carga.lotes_consumidos.length > 0 ? (
+                              <span
+                                className="text-[11px] font-mono text-gray-500 dark:text-gray-400 whitespace-nowrap"
+                                title={carga.lotes_consumidos
+                                  .map(
+                                    (l) =>
+                                      `${l.nro_lote || "Lote"} · Cant: ${l.cantidad} · Bs. ${Number(l.costo_unitario || 0).toFixed(2)}${l.proveedor_nombre ? ` · ${l.proveedor_nombre}` : ""}`
+                                  )
+                                  .join("\n")}
+                              >
+                                {getCargaLotesLabel(carga)}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-gray-400 italic">Sin lote</span>
+                            )}
+                          </div>
+                        </td>
                         <td className="p-4 text-center">
                           <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-full text-xs font-bold bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300 font-mono">
                             {carga.cantidad}
                           </span>
+                        </td>
+                        <td className="p-4 text-right font-mono text-sm font-bold text-gray-900 dark:text-white whitespace-nowrap">
+                          Bs. {getCargaCostoTotal(carga).toFixed(2)}
                         </td>
                         <td className="p-4 text-sm">
                           <span
@@ -732,7 +879,7 @@ const RepuestoOTList = () => {
                       {selectedCarga.inventario?.descripcion || selectedCarga.detalle}
                     </p>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-2 border-t border-purple-100 dark:border-purple-900/40">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2 border-t border-purple-100 dark:border-purple-900/40">
                     <div>
                       <span className="text-xs text-gray-500 dark:text-gray-400 block">Cantidad Despachada</span>
                       <span className="text-lg font-bold font-mono text-purple-800 dark:text-purple-300">
@@ -740,6 +887,18 @@ const RepuestoOTList = () => {
                         <span className="text-xs font-normal text-gray-500">
                           {selectedCarga.inventario?.unidad_medida?.medida || "uds."}
                         </span>
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-xs text-gray-500 dark:text-gray-400 block">P. Compra Unitario</span>
+                      <span className="text-base font-extrabold font-mono text-amber-700 dark:text-amber-300">
+                        Bs. {getCargaCostoUnitario(selectedCarga).toFixed(2)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-xs text-gray-500 dark:text-gray-400 block">Costo Total Cargado</span>
+                      <span className="text-base font-extrabold font-mono text-emerald-700 dark:text-emerald-300">
+                        Bs. {getCargaCostoTotal(selectedCarga).toFixed(2)}
                       </span>
                     </div>
                     <div>
@@ -751,13 +910,52 @@ const RepuestoOTList = () => {
                         uds.
                       </span>
                     </div>
-                    <div>
-                      <span className="text-xs text-gray-500 dark:text-gray-400 block">Estado Asignación</span>
-                      <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-600 dark:text-emerald-400">
-                        <CheckCircle2 size={13} /> Cargado a OT
-                      </span>
-                    </div>
                   </div>
+
+                  {/* Detalle de Lote(s) Consumidos */}
+                  {selectedCarga.lotes_consumidos && selectedCarga.lotes_consumidos.length > 0 && (
+                    <div className="pt-2.5 border-t border-purple-100 dark:border-purple-900/40">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-purple-700 dark:text-purple-300 flex items-center gap-1.5 mb-2">
+                        <Layers size={13} /> Lote(s) de Compra Utilizados
+                      </span>
+                      <div className="space-y-1.5">
+                        {selectedCarga.lotes_consumidos.map((l) => (
+                          <div
+                            key={l.movimiento_id}
+                            className="flex items-center justify-between gap-2 bg-white dark:bg-gray-800/80 px-3 py-2 rounded-lg border border-purple-200/70 dark:border-purple-800/60 text-xs"
+                          >
+                            <div>
+                              <span className="font-mono font-bold text-gray-800 dark:text-gray-100">
+                                {l.nro_lote || (l.idlote ? `LOTE-${l.idlote}` : "Sin lote")}
+                              </span>
+                              <div className="flex items-center gap-2 text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 flex-wrap">
+                                {(l.fecha_pedido || l.fecha_ingreso) && (
+                                  <span className="inline-flex items-center gap-1">
+                                    <Calendar className="w-3 h-3" />
+                                    {formatFechaCorta(l.fecha_pedido || l.fecha_ingreso)}
+                                  </span>
+                                )}
+                                {l.proveedor_nombre && (
+                                  <span className="inline-flex items-center gap-1">
+                                    <Building2 className="w-3 h-3" />
+                                    {l.proveedor_nombre}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="text-right font-mono shrink-0">
+                              <div className="font-bold text-amber-800 dark:text-amber-300">
+                                Bs. {Number(l.costo_unitario || 0).toFixed(2)} / ud.
+                              </div>
+                              <div className="text-[11px] text-gray-500 dark:text-gray-400">
+                                Cant: {l.cantidad} → Bs. {(Number(l.cantidad || 0) * Number(l.costo_unitario || 0)).toFixed(2)}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -853,6 +1051,60 @@ const RepuestoOTList = () => {
                 </p>
               </div>
 
+              {/* Selector de Lote / Precio de Compra en Edición */}
+              <div>
+                <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1.5 flex items-center gap-1.5">
+                  <Layers className="w-4 h-4 text-purple-600" />
+                  <span>Lote / Precio de Compra</span>
+                </label>
+                {loadingEditLotes ? (
+                  <div className="text-xs text-gray-500 py-2">Cargando lotes disponibles...</div>
+                ) : editLotesDisponibles.length > 0 ? (
+                  <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+                    {editLotesDisponibles.map((lote) => {
+                      const isSel = String(lote.id) === editSelectedLoteId;
+                      return (
+                        <button
+                          key={lote.id}
+                          type="button"
+                          onClick={() => setEditSelectedLoteId(String(lote.id))}
+                          className={`w-full text-left p-2.5 rounded-lg border-2 transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                            isSel
+                              ? "bg-purple-50/70 dark:bg-purple-950/30 border-purple-600 dark:border-purple-400"
+                              : "bg-white dark:bg-gray-700/40 border-gray-200 dark:border-gray-600 hover:border-purple-400"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-mono text-xs font-bold text-gray-800 dark:text-gray-100">
+                              {lote.nro_lote}
+                            </div>
+                            <div className="text-[11px] text-gray-500 dark:text-gray-400 flex items-center gap-2 flex-wrap">
+                              <span>{formatFechaCorta(lote.fecha_pedido || lote.fecha_ingreso)}</span>
+                              {lote.proveedor_nombre && <span>· {lote.proveedor_nombre}</span>}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0 font-mono">
+                            <span className="inline-block px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-900 dark:text-amber-200 text-xs font-extrabold">
+                              Bs. {Number(lote.costo_unitario || 0).toFixed(2)}
+                            </span>
+                            <div className="text-[11px] text-emerald-700 dark:text-emerald-400 font-bold mt-0.5">
+                              Disp: {lote.cantidad_disponible}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="p-2.5 rounded-lg bg-gray-50 dark:bg-gray-700/40 border border-gray-200 dark:border-gray-600 text-xs text-gray-600 dark:text-gray-300 flex items-center justify-between">
+                    <span>Precio de compra registrado</span>
+                    <strong className="font-mono text-amber-700 dark:text-amber-300">
+                      Bs. {getCargaCostoUnitario(editingCarga).toFixed(2)}
+                    </strong>
+                  </div>
+                )}
+              </div>
+
               {/* Cantidad Input */}
               <div>
                 <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
@@ -869,11 +1121,28 @@ const RepuestoOTList = () => {
                     className="w-full pl-9 pr-3 py-2 rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-white font-bold text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                   />
                 </div>
-                <p className="text-[11px] text-gray-400 mt-1">
-                  Máximo disponible sumando entrega actual:{" "}
-                  {Number(editingCarga.inventario?.cantidad_existente || 0) + Number(editingCarga.cantidad || 0)}{" "}
-                  {editingCarga.inventario?.unidad_medida?.medida || "uds."}
-                </p>
+                {(() => {
+                  const loteEdit = editLotesDisponibles.find((l) => String(l.id) === editSelectedLoteId);
+                  const unitCost = loteEdit
+                    ? Number(loteEdit.costo_unitario || 0)
+                    : getCargaCostoUnitario(editingCarga);
+                  const maxDisp = loteEdit
+                    ? Number(loteEdit.cantidad_disponible || 0)
+                    : Number(editingCarga.inventario?.cantidad_existente || 0) + Number(editingCarga.cantidad || 0);
+                  const cantEditNum = parseFloat(editCantidad) || 0;
+                  return (
+                    <div className="flex items-center justify-between text-[11px] mt-1 gap-2 flex-wrap">
+                      <span className="text-gray-400">
+                        Máximo disponible{loteEdit ? ` (${loteEdit.nro_lote})` : ""}:{" "}
+                        <strong className="text-gray-600 dark:text-gray-300">{maxDisp}</strong>{" "}
+                        {editingCarga.inventario?.unidad_medida?.medida || "uds."}
+                      </span>
+                      <span className="font-mono font-bold text-amber-700 dark:text-amber-300">
+                        Costo total: Bs. {(unitCost * cantEditNum).toFixed(2)}
+                      </span>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Observaciones Input */}
@@ -936,7 +1205,9 @@ const RepuestoOTList = () => {
               <th className="border border-gray-300 p-1.5 text-center">Placa</th>
               <th className="border border-gray-300 p-1.5">Vehículo / Cliente</th>
               <th className="border border-gray-300 p-1.5">Repuesto Asignado</th>
+              <th className="border border-gray-300 p-1.5 text-center">Lote / P. Compra</th>
               <th className="border border-gray-300 p-1.5 text-center">Cant.</th>
+              <th className="border border-gray-300 p-1.5 text-right">Costo Total</th>
               <th className="border border-gray-300 p-1.5 text-center">Estado OT</th>
             </tr>
           </thead>
@@ -944,6 +1215,7 @@ const RepuestoOTList = () => {
             {filteredCargas.map((carga, idx) => {
               const ot = carga.orden_trabajo;
               const inv = carga.inventario;
+              const loteLbl = getCargaLotesLabel(carga);
               return (
                 <tr key={carga.id} className="border-b border-gray-200">
                   <td className="border border-gray-200 p-1.5 text-center">{idx + 1}</td>
@@ -962,8 +1234,14 @@ const RepuestoOTList = () => {
                   <td className="border border-gray-200 p-1.5 font-bold">
                     {inv?.codigo ? `[${inv.codigo}] ${inv.descripcion || carga.detalle}` : (inv?.descripcion || carga.detalle || "-")}
                   </td>
+                  <td className="border border-gray-200 p-1.5 text-center">
+                    {loteLbl !== "-" ? `${loteLbl} · ` : ""}Bs. {getCargaCostoUnitario(carga).toFixed(2)}
+                  </td>
                   <td className="border border-gray-200 p-1.5 text-center font-bold">
                     {carga.cantidad}
+                  </td>
+                  <td className="border border-gray-200 p-1.5 text-right font-bold">
+                    Bs. {getCargaCostoTotal(carga).toFixed(2)}
                   </td>
                   <td className="border border-gray-200 p-1.5 text-center font-bold uppercase">
                     {ot?.estado || "-"}

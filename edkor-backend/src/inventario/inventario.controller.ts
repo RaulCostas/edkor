@@ -17,6 +17,28 @@ export class InventarioController {
         return this.inventarioService.findAll(sucursalId ? +sucursalId : null);
     }
 
+    @Get('lotes/activos')
+    findLotesActivos(
+        @Headers('x-sucursal-id') sucursalId: string,
+        @Query('idinventario') idinventario?: string,
+    ) {
+        return this.inventarioService.findLotesActivos(
+            sucursalId ? +sucursalId : null,
+            idinventario ? +idinventario : undefined,
+        );
+    }
+
+    @Get(':id/lotes-activos')
+    findLotesActivosByInventario(
+        @Param('id') id: string,
+        @Headers('x-sucursal-id') sucursalId: string,
+    ) {
+        return this.inventarioService.findLotesActivos(
+            sucursalId ? +sucursalId : null,
+            +id,
+        );
+    }
+
     @Get('devoluciones/pendientes/count')
     countDevolucionesPendientes(@Headers('x-sucursal-id') sucursalId: string) {
         return this.inventarioService.countDevolucionesPendientes(sucursalId ? +sucursalId : null);

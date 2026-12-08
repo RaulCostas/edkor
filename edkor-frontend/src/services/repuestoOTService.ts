@@ -4,6 +4,7 @@ import type { DetalleOrdenTrabajo } from '../types/detalleOrdenTrabajo';
 export interface CargaRepuestoPayload {
   idorden_trabajo: number;
   id_inventario: number;
+  idlote?: number;
   detalle: string;
   cantidad: number;
   precio_unitario: number;

@@ -277,6 +277,99 @@ export class InventarioService implements OnModuleInit {
         return inventario;
     }
 
+    /**
+     * Lista lotes activos con stock disponible > 0, incluyendo datos de compra y proveedor.
+     * Ordenados del más antiguo al más reciente (FIFO).
+     */
+    async findLotesActivos(sucursalId: number | null = null, idinventario?: number) {
+        const manager = this.inventarioRepository.manager;
+        const params: any[] = [];
+        let sql = `
+            SELECT
+                l.id,
+                l.idinventario,
+                l.idmaterial_pedido,
+                l.iddetalle_material_pedido,
+                l.fecha_ingreso,
+                l.nro_lote,
+                l.cantidad_inicial,
+                l.cantidad_disponible,
+                l.costo_unitario,
+                l.precio_venta_sugerido,
+                l.estado,
+                l.observaciones,
+                p.fecha AS fecha_pedido,
+                prov.proveedor AS proveedor_nombre
+            FROM inventario_lotes l
+            INNER JOIN inventario i ON i.id = l.idinventario
+            LEFT JOIN material_pedido p ON p.id = l.idmaterial_pedido
+            LEFT JOIN proveedores prov ON prov.id = p.idproveedor
+            WHERE l.estado = 'activo'
+              AND COALESCE(l.cantidad_disponible, 0) > 0.0001
+        `;
+
+        if (idinventario) {
+            params.push(idinventario);
+            sql += ` AND l.idinventario = $${params.length}`;
+        }
+        if (sucursalId) {
+            params.push(sucursalId);
+            sql += ` AND (i.sucursal_id = $${params.length} OR i.sucursal_id IS NULL)`;
+        }
+
+        sql += ` ORDER BY l.idinventario ASC, l.fecha_ingreso ASC, l.id ASC`;
+
+        const rows = await manager.query(sql, params);
+        return rows.map((r: any) => ({
+            id: Number(r.id),
+            idinventario: Number(r.idinventario),
+            idmaterial_pedido: r.idmaterial_pedido ? Number(r.idmaterial_pedido) : null,
+            iddetalle_material_pedido: r.iddetalle_material_pedido ? Number(r.iddetalle_material_pedido) : null,
+            fecha_ingreso: r.fecha_ingreso,
+            fecha_pedido: r.fecha_pedido || null,
+            nro_lote: r.nro_lote || `LOTE-${r.id}`,
+            cantidad_inicial: Number(r.cantidad_inicial || 0),
+            cantidad_disponible: Number(r.cantidad_disponible || 0),
+            costo_unitario: Number(r.costo_unitario || 0),
+            precio_venta_sugerido: Number(r.precio_venta_sugerido || 0),
+            estado: r.estado,
+            observaciones: r.observaciones || null,
+            proveedor_nombre: r.proveedor_nombre || null,
+        }));
+    }
+
+    async findLoteById(idlote: number) {
+        return await this.loteRepository.findOneBy({ id: idlote });
+    }
+
+    async findConsumosByDetalles(detalleIds: number[]) {
+        if (!detalleIds || detalleIds.length === 0) return [];
+        const manager = this.inventarioRepository.manager;
+        return await manager.query(
+            `SELECT
+                m.id AS movimiento_id,
+                m.iddetalle_orden_trabajo,
+                m.idlote,
+                m.cantidad,
+                m.costo_unitario,
+                m.fecha AS fecha_salida,
+                l.nro_lote,
+                l.fecha_ingreso,
+                l.cantidad_disponible AS lote_cantidad_disponible,
+                l.estado AS lote_estado,
+                p.fecha AS fecha_pedido,
+                prov.proveedor AS proveedor_nombre
+             FROM inventario_movimientos m
+             LEFT JOIN inventario_lotes l ON l.id = m.idlote
+             LEFT JOIN material_pedido p ON p.id = l.idmaterial_pedido
+             LEFT JOIN proveedores prov ON prov.id = p.idproveedor
+             WHERE m.iddetalle_orden_trabajo = ANY($1)
+               AND m.tipo_movimiento = 'SALIDA_ORDEN'
+             ORDER BY m.id ASC`,
+            [detalleIds],
+        );
+    }
+
     async update(id: number, updateInventarioDto: UpdateInventarioDto) {
         const inventario = await this.findOne(id);
         const oldStockInicial = Number(inventario.stock_inicial || 0);
@@ -478,22 +571,99 @@ export class InventarioService implements OnModuleInit {
     }
 
     /**
-     * DESCONTAR STOCK USANDO MÉTODO FIFO (PEPS: Primeras Entradas, Primeras Salidas)
-     * Descuenta del lote más antiguo con saldo disponible hasta completarlo.
+     * DESCONTAR STOCK POR LOTE ESPECÍFICO O MÉTODO FIFO (PEPS: Primeras Entradas, Primeras Salidas)
+     * Si se especifica `idlote`, descuenta directamente de ese lote (validando su saldo).
+     * Si no se especifica `idlote`, descuenta del lote más antiguo con saldo disponible hasta completarlo.
+     * Retorna el costo real calculado desde los lotes consumidos.
      */
     async descontarStockFIFO(params: {
         idinventario: number;
         cantidad: number;
         idorden_trabajo: number;
         iddetalle_orden_trabajo: number;
+        idlote?: number;
         idusuario?: number;
-    }) {
+    }): Promise<{
+        costoTotal: number;
+        costoUnitarioPromedio: number;
+        lotesUsados: Array<{ idlote: number | null; nro_lote: string | null; cantidad: number; costo_unitario: number }>;
+    }> {
         const cantRequerida = Number(params.cantidad);
-        if (cantRequerida <= 0) return;
+        if (cantRequerida <= 0) {
+            return { costoTotal: 0, costoUnitarioPromedio: 0, lotesUsados: [] };
+        }
 
         const inventario = await this.findOne(params.idinventario);
+        let costoTotal = 0;
+        const lotesUsados: Array<{ idlote: number | null; nro_lote: string | null; cantidad: number; costo_unitario: number }> = [];
 
-        // Buscar lotes activos con saldo > 0 ordenados por fecha de ingreso más antigua
+        // Caso A: El usuario eligió un lote específico
+        if (params.idlote) {
+            const lote = await this.loteRepository.findOne({
+                where: {
+                    id: Number(params.idlote),
+                    idinventario: params.idinventario,
+                },
+            });
+
+            if (!lote) {
+                throw new BadRequestException(
+                    `El lote #${params.idlote} no existe o no pertenece al producto "${inventario.descripcion}".`,
+                );
+            }
+
+            const disponible = Number(lote.cantidad_disponible || 0);
+            if (lote.estado !== 'activo' || disponible + 0.0001 < cantRequerida) {
+                throw new BadRequestException(
+                    `Stock insuficiente en el lote ${lote.nro_lote || `#${lote.id}`} de "${inventario.descripcion}". Solicitado: ${cantRequerida}, disponible en lote: ${disponible}.`,
+                );
+            }
+
+            lote.cantidad_disponible = Math.max(0, Number((disponible - cantRequerida).toFixed(4)));
+            if (lote.cantidad_disponible <= 0.0001) {
+                lote.estado = 'agotado';
+            }
+            await this.loteRepository.save(lote);
+
+            const costoUnit = Number(lote.costo_unitario || 0);
+            costoTotal = Number((costoUnit * cantRequerida).toFixed(2));
+            lotesUsados.push({
+                idlote: lote.id,
+                nro_lote: lote.nro_lote || `LOTE-${lote.id}`,
+                cantidad: cantRequerida,
+                costo_unitario: costoUnit,
+            });
+
+            await this.movimientoRepository.save(
+                this.movimientoRepository.create({
+                    idinventario: params.idinventario,
+                    idlote: lote.id,
+                    tipo_movimiento: 'SALIDA_ORDEN',
+                    cantidad: cantRequerida,
+                    costo_unitario: costoUnit,
+                    precio_venta_unitario: Number(inventario.precio_venta || 0),
+                    idorden_trabajo: params.idorden_trabajo,
+                    iddetalle_orden_trabajo: params.iddetalle_orden_trabajo,
+                    observaciones: `Consumo en Orden #${params.idorden_trabajo} descontado del Lote #${lote.id} (${lote.nro_lote || 'S/N'}) · P.Compra: Bs ${costoUnit.toFixed(2)}`,
+                    idusuario: params.idusuario,
+                })
+            );
+
+            inventario.salidas = Number((Number(inventario.salidas || 0) + cantRequerida).toFixed(4));
+            inventario.cantidad_existente = Math.max(
+                0,
+                Number((Number(inventario.stock_inicial || 0) + Number(inventario.entradas || 0) - Number(inventario.salidas)).toFixed(4)),
+            );
+            await this.inventarioRepository.save(inventario);
+
+            return {
+                costoTotal,
+                costoUnitarioPromedio: costoUnit,
+                lotesUsados,
+            };
+        }
+
+        // Caso B: Descuento automático FIFO (PEPS)
         const lotes = await this.loteRepository.find({
             where: {
                 idinventario: params.idinventario,
@@ -520,6 +690,15 @@ export class InventarioService implements OnModuleInit {
             }
             await this.loteRepository.save(lote);
 
+            const costoUnit = Number(lote.costo_unitario || 0);
+            costoTotal += costoUnit * aDescontar;
+            lotesUsados.push({
+                idlote: lote.id,
+                nro_lote: lote.nro_lote || `LOTE-${lote.id}`,
+                cantidad: aDescontar,
+                costo_unitario: costoUnit,
+            });
+
             // Registrar movimiento de salida ligado al lote y a la orden de trabajo
             await this.movimientoRepository.save(
                 this.movimientoRepository.create({
@@ -527,7 +706,7 @@ export class InventarioService implements OnModuleInit {
                     idlote: lote.id,
                     tipo_movimiento: 'SALIDA_ORDEN',
                     cantidad: aDescontar,
-                    costo_unitario: Number(lote.costo_unitario || 0),
+                    costo_unitario: costoUnit,
                     precio_venta_unitario: Number(inventario.precio_venta || 0),
                     idorden_trabajo: params.idorden_trabajo,
                     iddetalle_orden_trabajo: params.iddetalle_orden_trabajo,
@@ -541,13 +720,22 @@ export class InventarioService implements OnModuleInit {
 
         // Si se requirió más cantidad que los lotes disponibles (stock insuficiente en lotes), registrar el restante
         if (restante > 0.0001) {
+            const costoFallback = Number(inventario.precio_compra || 0);
+            costoTotal += costoFallback * restante;
+            lotesUsados.push({
+                idlote: null,
+                nro_lote: null,
+                cantidad: restante,
+                costo_unitario: costoFallback,
+            });
+
             await this.movimientoRepository.save(
                 this.movimientoRepository.create({
                     idinventario: params.idinventario,
                     idlote: null,
                     tipo_movimiento: 'SALIDA_ORDEN',
                     cantidad: restante,
-                    costo_unitario: Number(inventario.precio_compra || 0),
+                    costo_unitario: costoFallback,
                     precio_venta_unitario: Number(inventario.precio_venta || 0),
                     idorden_trabajo: params.idorden_trabajo,
                     iddetalle_orden_trabajo: params.iddetalle_orden_trabajo,
@@ -558,9 +746,21 @@ export class InventarioService implements OnModuleInit {
         }
 
         // Actualizar acumuladores del inventario
-        inventario.salidas = Number(inventario.salidas || 0) + cantRequerida;
-        inventario.cantidad_existente = Math.max(0, Number(inventario.stock_inicial || 0) + Number(inventario.entradas || 0) - Number(inventario.salidas));
+        inventario.salidas = Number((Number(inventario.salidas || 0) + cantRequerida).toFixed(4));
+        inventario.cantidad_existente = Math.max(
+            0,
+            Number((Number(inventario.stock_inicial || 0) + Number(inventario.entradas || 0) - Number(inventario.salidas)).toFixed(4)),
+        );
         await this.inventarioRepository.save(inventario);
+
+        const costoTotalRedondeado = Number(costoTotal.toFixed(2));
+        const costoUnitarioPromedio = cantRequerida > 0 ? Number((costoTotalRedondeado / cantRequerida).toFixed(2)) : 0;
+
+        return {
+            costoTotal: costoTotalRedondeado,
+            costoUnitarioPromedio,
+            lotesUsados,
+        };
     }
 
     /**

@@ -20,6 +20,23 @@ export interface Inventario {
   idusuario?: number;
 }
 
+export interface InventarioLoteActivo {
+  id: number;
+  idinventario: number;
+  idmaterial_pedido?: number | null;
+  iddetalle_material_pedido?: number | null;
+  fecha_ingreso: string;
+  fecha_pedido?: string | null;
+  nro_lote: string;
+  cantidad_inicial: number;
+  cantidad_disponible: number;
+  costo_unitario: number;
+  precio_venta_sugerido: number;
+  estado: string;
+  observaciones?: string | null;
+  proveedor_nombre?: string | null;
+}
+
 export interface InventarioLote {
   id: number;
   idinventario: number;

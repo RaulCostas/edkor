@@ -27,8 +27,9 @@ export class DetalleOrdenTrabajoService {
             throw new BadRequestException('Debe enviar al menos un ítem para cargar.');
         }
 
-        // Validar stock total requerido por cada producto de inventario antes de persistir
+        // Validar stock total requerido por cada producto y por cada lote específico antes de persistir
         const requestedByInv = new Map<number, number>();
+        const requestedByLote = new Map<number, { invId: number; total: number }>();
         for (const item of items) {
             const estadoTrabajo = item.estado_trabajo || 'confirmado';
             if (item.id_inventario && estadoTrabajo !== 'descartado') {
@@ -38,6 +39,14 @@ export class DetalleOrdenTrabajoService {
                     throw new BadRequestException('La cantidad de cada ítem debe ser mayor a 0.');
                 }
                 requestedByInv.set(invId, (requestedByInv.get(invId) || 0) + cant);
+                if (item.idlote) {
+                    const loteId = Number(item.idlote);
+                    const prev = requestedByLote.get(loteId);
+                    requestedByLote.set(loteId, {
+                        invId,
+                        total: Number(((prev?.total || 0) + cant).toFixed(4)),
+                    });
+                }
             }
         }
 
@@ -47,6 +56,19 @@ export class DetalleOrdenTrabajoService {
             if (totalSolicitado > disponible + 0.0001) {
                 throw new BadRequestException(
                     `Stock insuficiente para "${inv.descripcion}". Solicitado: ${totalSolicitado}, disponible: ${disponible}.`,
+                );
+            }
+        }
+
+        for (const [loteId, req] of requestedByLote.entries()) {
+            const lote = await this.inventarioService.findLoteById(loteId);
+            if (!lote || Number(lote.idinventario) !== req.invId) {
+                throw new BadRequestException(`El lote seleccionado #${loteId} no existe o no corresponde al producto.`);
+            }
+            const dispLote = Number(lote.cantidad_disponible || 0);
+            if (lote.estado !== 'activo' || req.total > dispLote + 0.0001) {
+                throw new BadRequestException(
+                    `Stock insuficiente en el lote ${lote.nro_lote || `#${lote.id}`}. Solicitado: ${req.total}, disponible en el lote: ${dispLote}.`,
                 );
             }
         }
@@ -103,33 +125,59 @@ export class DetalleOrdenTrabajoService {
             }
         }
 
+        const { idlote, ...detallePayload } = createDetalleOrdenTrabajoDto;
+
+        // Validar lote específico antes de persistir si fue indicado
+        if (detallePayload.id_inventario && idlote && estadoTrabajo !== 'descartado') {
+            const lote = await this.inventarioService.findLoteById(Number(idlote));
+            const cant = Number(detallePayload.cantidad || 1);
+            if (!lote || Number(lote.idinventario) !== Number(detallePayload.id_inventario)) {
+                throw new BadRequestException(`El lote #${idlote} no existe o no pertenece al producto seleccionado.`);
+            }
+            if (lote.estado !== 'activo' || Number(lote.cantidad_disponible || 0) + 0.0001 < cant) {
+                throw new BadRequestException(
+                    `Stock insuficiente en el lote ${lote.nro_lote || `#${lote.id}`}. Disponible: ${Number(lote.cantidad_disponible || 0)}, solicitado: ${cant}.`,
+                );
+            }
+        }
+
         const detalle = this.detalleOrdenTrabajoRepository.create({
-            ...createDetalleOrdenTrabajoDto,
+            ...detallePayload,
             costo_tercero: costoTercero,
             tiempo_estimado: tiempoEstimado,
             precio_hora: precioHora,
             total_costo: totalCosto,
             estado_trabajo: estadoTrabajo,
-            orden_trabajo: { id: createDetalleOrdenTrabajoDto.idorden_trabajo } as any,
-            precio_taller: createDetalleOrdenTrabajoDto.idprecio_taller ? { id: +createDetalleOrdenTrabajoDto.idprecio_taller } as any : null,
-            precio_seguro: createDetalleOrdenTrabajoDto.idprecio_seguro ? { id: +createDetalleOrdenTrabajoDto.idprecio_seguro } as any : null,
-            inventario: createDetalleOrdenTrabajoDto.id_inventario ? { id: +createDetalleOrdenTrabajoDto.id_inventario } as any : null,
-            personal_mecanico: createDetalleOrdenTrabajoDto.idpersonal_mecanico ? { id: +createDetalleOrdenTrabajoDto.idpersonal_mecanico } as any : null,
+            orden_trabajo: { id: detallePayload.idorden_trabajo } as any,
+            precio_taller: detallePayload.idprecio_taller ? { id: +detallePayload.idprecio_taller } as any : null,
+            precio_seguro: detallePayload.idprecio_seguro ? { id: +detallePayload.idprecio_seguro } as any : null,
+            inventario: detallePayload.id_inventario ? { id: +detallePayload.id_inventario } as any : null,
+            personal_mecanico: detallePayload.idpersonal_mecanico ? { id: +detallePayload.idpersonal_mecanico } as any : null,
         });
         const saved = await this.detalleOrdenTrabajoRepository.save(detalle);
 
-        // 1. Descontar stock por FIFO si es un producto de inventario
-        if (createDetalleOrdenTrabajoDto.id_inventario && estadoTrabajo !== 'descartado') {
+        // 1. Descontar stock por lote específico o FIFO si es un producto de inventario
+        if (detallePayload.id_inventario && estadoTrabajo !== 'descartado') {
             try {
-                await this.inventarioService.descontarStockFIFO({
-                    idinventario: Number(createDetalleOrdenTrabajoDto.id_inventario),
-                    cantidad: Number(createDetalleOrdenTrabajoDto.cantidad || 1),
-                    idorden_trabajo: Number(createDetalleOrdenTrabajoDto.idorden_trabajo),
+                const consumoRes = await this.inventarioService.descontarStockFIFO({
+                    idinventario: Number(detallePayload.id_inventario),
+                    cantidad: Number(detallePayload.cantidad || 1),
+                    idorden_trabajo: Number(detallePayload.idorden_trabajo),
                     iddetalle_orden_trabajo: saved.id,
-                    idusuario: createDetalleOrdenTrabajoDto.idusuario ? Number(createDetalleOrdenTrabajoDto.idusuario) : undefined,
+                    idlote: idlote ? Number(idlote) : undefined,
+                    idusuario: detallePayload.idusuario ? Number(detallePayload.idusuario) : undefined,
                 });
+                if (consumoRes && consumoRes.lotesUsados.length > 0) {
+                    await this.detalleOrdenTrabajoRepository.update(saved.id, {
+                        total_costo: consumoRes.costoTotal,
+                    });
+                }
             } catch (invErr) {
-                console.error('Error descontando stock FIFO:', invErr);
+                console.error('Error descontando stock FIFO/Lote:', invErr);
+                if (invErr instanceof BadRequestException) {
+                    await this.detalleOrdenTrabajoRepository.delete(saved.id);
+                    throw invErr;
+                }
             }
         }
 
@@ -231,6 +279,60 @@ export class DetalleOrdenTrabajoService {
         });
     }
 
+    private async attachLotesConsumo(detalles: DetalleOrdenTrabajo[]): Promise<DetalleOrdenTrabajo[]> {
+        const invDetalles = detalles.filter((d) => Boolean(d.id_inventario));
+        if (invDetalles.length === 0) return detalles;
+
+        const detalleIds = invDetalles.map((d) => d.id);
+        const rows = await this.inventarioService.findConsumosByDetalles(detalleIds);
+
+        const byDetalle = new Map<number, any[]>();
+        for (const r of rows) {
+            const detId = Number(r.iddetalle_orden_trabajo);
+            if (!byDetalle.has(detId)) byDetalle.set(detId, []);
+            byDetalle.get(detId)!.push({
+                movimiento_id: Number(r.movimiento_id),
+                idlote: r.idlote ? Number(r.idlote) : null,
+                nro_lote: r.nro_lote || (r.idlote ? `LOTE-${r.idlote}` : null),
+                cantidad: Number(r.cantidad || 0),
+                costo_unitario: Number(r.costo_unitario || 0),
+                fecha_ingreso: r.fecha_ingreso || null,
+                fecha_pedido: r.fecha_pedido || null,
+                proveedor_nombre: r.proveedor_nombre || null,
+                lote_cantidad_disponible: r.lote_cantidad_disponible !== null && r.lote_cantidad_disponible !== undefined
+                    ? Number(r.lote_cantidad_disponible)
+                    : null,
+                lote_estado: r.lote_estado || null,
+            });
+        }
+
+        for (const det of invDetalles) {
+            const movs = byDetalle.get(det.id) || [];
+            const cant = Number(det.cantidad || 1);
+            let costoTotal = 0;
+            let costoUnitario = 0;
+
+            if (movs.length > 0) {
+                costoTotal = Number(
+                    movs.reduce((sum, m) => sum + Number(m.cantidad || 0) * Number(m.costo_unitario || 0), 0).toFixed(2),
+                );
+                costoUnitario = cant > 0 ? Number((costoTotal / cant).toFixed(2)) : Number(movs[0].costo_unitario || 0);
+            } else if (Number(det.total_costo || 0) > 0) {
+                costoTotal = Number(Number(det.total_costo).toFixed(2));
+                costoUnitario = cant > 0 ? Number((costoTotal / cant).toFixed(2)) : 0;
+            } else {
+                costoUnitario = Number(det.inventario?.precio_compra || 0);
+                costoTotal = Number((costoUnitario * cant).toFixed(2));
+            }
+
+            (det as any).lotes_consumidos = movs;
+            (det as any).costo_unitario_compra = costoUnitario;
+            (det as any).costo_total_compra = costoTotal;
+        }
+
+        return detalles;
+    }
+
     async findRepuestosCargados(sucursalId?: number): Promise<DetalleOrdenTrabajo[]> {
         const qb = this.detalleOrdenTrabajoRepository.createQueryBuilder('detalle')
             .leftJoinAndSelect('detalle.orden_trabajo', 'orden')
@@ -245,15 +347,17 @@ export class DetalleOrdenTrabajoService {
             qb.andWhere('orden.sucursal_id = :sucursalId', { sucursalId });
         }
 
-        return await qb.getMany();
+        const list = await qb.getMany();
+        return await this.attachLotesConsumo(list);
     }
 
     async findByOrden(idorden: number): Promise<DetalleOrdenTrabajo[]> {
-        return await this.detalleOrdenTrabajoRepository.find({
+        const list = await this.detalleOrdenTrabajoRepository.find({
             where: { orden_trabajo: { id: idorden } },
             relations: ['seguimiento', 'inventario', 'personal_mecanico', 'trabajo_asignado', 'trabajo_asignado.planilla'],
             order: { id: 'ASC' },
         });
+        return await this.attachLotesConsumo(list);
     }
 
     async findOne(id: number): Promise<DetalleOrdenTrabajo | null> {
@@ -299,8 +403,9 @@ export class DetalleOrdenTrabajoService {
         const fromOT = updateDetalleOrdenTrabajoDto.origen === 'ot';
         const solicitaId = updateDetalleOrdenTrabajoDto.idusuario ?? existingDetalle.idusuario ?? null;
         const solicitaNombre = updateDetalleOrdenTrabajoDto.usuario_nombre || null;
+        let recalcCostoFromLote: number | undefined = undefined;
 
-        // Handle inventory stock transitions with FIFO tracking
+        // Handle inventory stock transitions with Lote / FIFO tracking
         if (invId || existingDetalle.id_inventario) {
             const oldInvId = existingDetalle.id_inventario;
             const newInvId = updateDetalleOrdenTrabajoDto.id_inventario !== undefined
@@ -308,6 +413,18 @@ export class DetalleOrdenTrabajoService {
                 : oldInvId;
             const prodChanged = updateDetalleOrdenTrabajoDto.id_inventario !== undefined && Number(newInvId) !== Number(oldInvId);
             const cantChanged = newCant !== oldCant;
+            const requestedLoteId = updateDetalleOrdenTrabajoDto.idlote ? Number(updateDetalleOrdenTrabajoDto.idlote) : undefined;
+
+            // Determinar si cambió el lote respecto al consumo actual
+            const currentConsumos = !fromOT ? await this.inventarioService.findConsumosByDetalles([id]) : [];
+            const currentSingleLoteId =
+                currentConsumos.length === 1 && currentConsumos[0].idlote
+                    ? Number(currentConsumos[0].idlote)
+                    : undefined;
+            const loteChanged =
+                !fromOT &&
+                requestedLoteId !== undefined &&
+                requestedLoteId !== currentSingleLoteId;
 
             const targetOrdenId = Number(existingDetalle.orden_trabajo?.id || updateDetalleOrdenTrabajoDto.idorden_trabajo || 0);
             const targetSucursalId = existingDetalle.orden_trabajo?.sucursal_id ?? null;
@@ -334,15 +451,17 @@ export class DetalleOrdenTrabajoService {
                     ? await this.inventarioService.cancelarDevolucionPendientePorDetalle(id)
                     : false;
                 if (!cancelledPending) {
-                    await this.inventarioService.descontarStockFIFO({
+                    const res = await this.inventarioService.descontarStockFIFO({
                         idinventario: Number(newInvId),
                         cantidad: newCant,
                         idorden_trabajo: targetOrdenId,
                         iddetalle_orden_trabajo: id,
+                        idlote: requestedLoteId,
                         idusuario: updateDetalleOrdenTrabajoDto.idusuario,
                     });
+                    if (res && res.lotesUsados.length > 0) recalcCostoFromLote = res.costoTotal;
                 }
-            } else if (oldEstado !== 'descartado' && newEstado !== 'descartado' && (cantChanged || prodChanged)) {
+            } else if (oldEstado !== 'descartado' && newEstado !== 'descartado' && (cantChanged || prodChanged || loteChanged)) {
                 if (fromOT) {
                     if (prodChanged) {
                         if (oldInvId) {
@@ -360,13 +479,15 @@ export class DetalleOrdenTrabajoService {
                             });
                         }
                         if (newInvId) {
-                            await this.inventarioService.descontarStockFIFO({
+                            const res = await this.inventarioService.descontarStockFIFO({
                                 idinventario: Number(newInvId),
                                 cantidad: newCant,
                                 idorden_trabajo: targetOrdenId,
                                 iddetalle_orden_trabajo: id,
+                                idlote: requestedLoteId,
                                 idusuario: updateDetalleOrdenTrabajoDto.idusuario,
                             });
+                            if (res && res.lotesUsados.length > 0) recalcCostoFromLote = res.costoTotal;
                         }
                     } else if (newInvId && newCant < oldCant) {
                         await this.inventarioService.crearDevolucionPendiente({
@@ -387,19 +508,42 @@ export class DetalleOrdenTrabajoService {
                             cantidad: Number((newCant - oldCant).toFixed(4)),
                             idorden_trabajo: targetOrdenId,
                             iddetalle_orden_trabajo: id,
+                            idlote: requestedLoteId,
                             idusuario: updateDetalleOrdenTrabajoDto.idusuario,
                         });
                     }
                 } else {
+                    // Desde almacén: revertir y volver a descontar del lote elegido (o del mismo lote original si solo cambió la cantidad)
+                    const targetLoteId = requestedLoteId ?? (!prodChanged ? currentSingleLoteId : undefined);
+
+                    // Validar stock del lote objetivo considerando que se reintegrará el consumo actual
+                    if (newInvId && targetLoteId) {
+                        const loteCheck = await this.inventarioService.findLoteById(targetLoteId);
+                        if (!loteCheck || Number(loteCheck.idinventario) !== Number(newInvId)) {
+                            throw new BadRequestException(`El lote #${targetLoteId} no existe o no pertenece al producto.`);
+                        }
+                        const devueltoAEseLote = currentConsumos
+                            .filter((c: any) => Number(c.idlote) === targetLoteId)
+                            .reduce((s: number, c: any) => s + Number(c.cantidad || 0), 0);
+                        const dispDespuesDeRevertir = Number(loteCheck.cantidad_disponible || 0) + devueltoAEseLote;
+                        if (newCant > dispDespuesDeRevertir + 0.0001) {
+                            throw new BadRequestException(
+                                `Stock insuficiente en el lote ${loteCheck.nro_lote || `#${loteCheck.id}`}. Disponible tras ajuste: ${dispDespuesDeRevertir}, solicitado: ${newCant}.`,
+                            );
+                        }
+                    }
+
                     await this.inventarioService.revertirConsumoOrden(id);
                     if (newInvId) {
-                        await this.inventarioService.descontarStockFIFO({
+                        const res = await this.inventarioService.descontarStockFIFO({
                             idinventario: Number(newInvId),
                             cantidad: newCant,
                             idorden_trabajo: targetOrdenId,
                             iddetalle_orden_trabajo: id,
+                            idlote: targetLoteId,
                             idusuario: updateDetalleOrdenTrabajoDto.idusuario,
                         });
+                        if (res && res.lotesUsados.length > 0) recalcCostoFromLote = res.costoTotal;
                     }
                 }
             }
@@ -412,6 +556,10 @@ export class DetalleOrdenTrabajoService {
         const updateData: any = { ...updateDetalleOrdenTrabajoDto };
         delete updateData.origen;
         delete updateData.usuario_nombre;
+        delete updateData.idlote;
+        if (recalcCostoFromLote !== undefined) {
+            updateData.total_costo = recalcCostoFromLote;
+        }
 
         if (
             updateDetalleOrdenTrabajoDto.precio_hora !== undefined ||

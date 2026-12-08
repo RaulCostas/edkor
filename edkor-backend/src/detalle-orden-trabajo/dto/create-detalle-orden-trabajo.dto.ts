@@ -49,6 +49,10 @@ export class CreateDetalleOrdenTrabajoDto {
 
     @IsOptional()
     @IsNumber()
+    idlote?: number;
+
+    @IsOptional()
+    @IsNumber()
     idpersonal_mecanico?: number;
 
     @IsOptional()

@@ -4,6 +4,19 @@ import type { PrecioSeguro } from "./precioSeguro";
 import type { Inventario } from "./inventario";
 import type { Personal } from "./personal";
 
+export interface LoteConsumoDetalle {
+  movimiento_id: number;
+  idlote: number | null;
+  nro_lote: string | null;
+  cantidad: number;
+  costo_unitario: number;
+  fecha_ingreso?: string | null;
+  fecha_pedido?: string | null;
+  proveedor_nombre?: string | null;
+  lote_cantidad_disponible?: number | null;
+  lote_estado?: string | null;
+}
+
 export interface DetalleOrdenTrabajo {
   id: number;
   orden_trabajo?: OrdenTrabajo;
@@ -11,6 +24,9 @@ export interface DetalleOrdenTrabajo {
   precio_seguro?: PrecioSeguro;
   id_inventario?: number;
   inventario?: Inventario;
+  lotes_consumidos?: LoteConsumoDetalle[];
+  costo_unitario_compra?: number;
+  costo_total_compra?: number;
   idpersonal_mecanico?: string;
   personal_mecanico?: Personal;
   estado_trabajo?: 'confirmado' | 'descartado' | 'pendiente' | string;

@@ -9,30 +9,46 @@ import {
   FileText,
   AlertTriangle,
   CheckCircle2,
-  Search,
   Hash,
   Plus,
   Trash2,
   ClipboardList,
+  Layers,
+  Calendar,
+  Building2,
+  Tag,
 } from "lucide-react";
 import Swal from "sweetalert2";
 import { getOrdenesTrabajo } from "../services/ordenTrabajoService";
-import { getInventarios } from "../services/inventarioService";
+import { getInventarios, getLotesActivosInventario } from "../services/inventarioService";
 import {
   createCargasRepuestosBulk,
   type CargaRepuestoPayload,
 } from "../services/repuestoOTService";
 import type { OrdenTrabajo } from "../types/ordenTrabajo";
-import type { Inventario } from "../types/inventario";
+import type { Inventario, InventarioLoteActivo } from "../types/inventario";
 import { useAuth } from "../context/AuthContext";
 import { SearchableSelect } from "../components/common/SearchableSelect";
 
 interface PendingRepuestoItem {
   tempId: string;
   inventario: Inventario;
+  lote: InventarioLoteActivo | null;
+  costoUnitario: number;
   cantidad: number;
   observaciones: string;
 }
+
+const formatFechaLote = (fechaStr?: string | null): string => {
+  if (!fechaStr) return "-";
+  const datePart = String(fechaStr).split("T")[0];
+  const parts = datePart.split("-");
+  if (parts.length === 3) {
+    return `${parts[2]}/${parts[1]}/${parts[0]}`;
+  }
+  const d = new Date(fechaStr);
+  return isNaN(d.getTime()) ? "-" : d.toLocaleDateString("es-BO");
+};
 
 const RepuestoOTForm = () => {
   const navigate = useNavigate();
@@ -45,10 +61,12 @@ const RepuestoOTForm = () => {
 
   const [ordenes, setOrdenes] = useState<OrdenTrabajo[]>([]);
   const [inventarios, setInventarios] = useState<Inventario[]>([]);
+  const [lotesActivos, setLotesActivos] = useState<InventarioLoteActivo[]>([]);
 
   // Form selections
   const [selectedOrdenId, setSelectedOrdenId] = useState<string>(initialOrdenId || "");
   const [selectedInventarioId, setSelectedInventarioId] = useState<string>("");
+  const [selectedLoteId, setSelectedLoteId] = useState<string>("");
   const [cantidad, setCantidad] = useState<string>("1");
   const [observaciones, setObservaciones] = useState<string>("");
   const [pendingItems, setPendingItems] = useState<PendingRepuestoItem[]>([]);
@@ -57,9 +75,10 @@ const RepuestoOTForm = () => {
     const fetchData = async () => {
       try {
         setInitialLoading(true);
-        const [ordenesData, invData] = await Promise.all([
+        const [ordenesData, invData, lotesData] = await Promise.all([
           getOrdenesTrabajo(),
           getInventarios(),
+          getLotesActivosInventario().catch(() => [] as InventarioLoteActivo[]),
         ]);
 
         // Filter work orders that are currently "En Proceso"
@@ -72,6 +91,7 @@ const RepuestoOTForm = () => {
         // Filter active inventory products
         const invActivos = invData.filter((i) => i.estado === "activo");
         setInventarios(invActivos);
+        setLotesActivos(Array.isArray(lotesData) ? lotesData : []);
       } catch (error) {
         console.error("Error al cargar datos para el formulario:", error);
         Swal.fire("Error", "No se pudieron cargar las órdenes de trabajo o el inventario", "error");
@@ -83,27 +103,99 @@ const RepuestoOTForm = () => {
     fetchData();
   }, []);
 
+  const lotesByInv = useMemo(() => {
+    const map = new Map<number, InventarioLoteActivo[]>();
+    for (const lote of lotesActivos) {
+      const invId = Number(lote.idinventario);
+      if (!map.has(invId)) map.set(invId, []);
+      map.get(invId)!.push(lote);
+    }
+    return map;
+  }, [lotesActivos]);
+
   const selectedOrden = ordenes.find((o) => String(o.id) === selectedOrdenId);
   const selectedRepuesto = inventarios.find((i) => String(i.id) === selectedInventarioId);
+  const lotesDelRepuesto = useMemo(() => {
+    if (!selectedRepuesto) return [];
+    return lotesByInv.get(selectedRepuesto.id) || [];
+  }, [selectedRepuesto, lotesByInv]);
 
   const getCantidadEnLista = (invId: number) =>
     pendingItems
       .filter((item) => item.inventario.id === invId)
       .reduce((sum, item) => sum + item.cantidad, 0);
 
-  // Available stock check (taking pending list items into account)
+  const getCantidadEnListaPorLote = (loteId: number) =>
+    pendingItems
+      .filter((item) => item.lote?.id === loteId)
+      .reduce((sum, item) => sum + item.cantidad, 0);
+
+  const handleSelectRepuesto = (val: any) => {
+    const idStr = val ? String(val) : "";
+    setSelectedInventarioId(idStr);
+    if (!idStr) {
+      setSelectedLoteId("");
+      return;
+    }
+    const lotesInv = lotesByInv.get(Number(idStr)) || [];
+    const primerLoteConSaldo = lotesInv.find((l) => {
+      const enLista = getCantidadEnListaPorLote(l.id);
+      return Number(l.cantidad_disponible || 0) - enLista > 0.0001;
+    });
+    if (primerLoteConSaldo) {
+      setSelectedLoteId(String(primerLoteConSaldo.id));
+    } else if (lotesInv.length > 0) {
+      setSelectedLoteId(String(lotesInv[0].id));
+    } else {
+      setSelectedLoteId("");
+    }
+  };
+
+  const selectedLote = lotesDelRepuesto.find((l) => String(l.id) === selectedLoteId) || null;
+  const tieneMultiplesPrecios = useMemo(() => {
+    if (lotesDelRepuesto.length <= 1) return false;
+    const preciosUnicos = new Set(lotesDelRepuesto.map((l) => Number(l.costo_unitario || 0).toFixed(2)));
+    return preciosUnicos.size > 1;
+  }, [lotesDelRepuesto]);
+
+  // Available stock check (taking pending list items & selected lot into account)
   const stockDisponible = selectedRepuesto ? Number(selectedRepuesto.cantidad_existente || 0) : 0;
   const yaEnLista = selectedRepuesto ? getCantidadEnLista(selectedRepuesto.id) : 0;
   const stockRestante = Math.max(0, Number((stockDisponible - yaEnLista).toFixed(4)));
+
+  const stockLoteDisponible = selectedLote ? Number(selectedLote.cantidad_disponible || 0) : 0;
+  const yaEnListaLote = selectedLote ? getCantidadEnListaPorLote(selectedLote.id) : 0;
+  const stockLoteRestante = selectedLote
+    ? Math.max(0, Number((stockLoteDisponible - yaEnListaLote).toFixed(4)))
+    : stockRestante;
+
+  const maxStockPermitido = selectedLote ? Math.min(stockRestante, stockLoteRestante) : stockRestante;
+  const costoUnitarioActivo = selectedLote
+    ? Number(selectedLote.costo_unitario || 0)
+    : Number(selectedRepuesto?.precio_compra || 0);
+
   const cantNum = parseFloat(cantidad) || 0;
-  const stockInsuficiente = selectedRepuesto !== undefined && cantNum > stockRestante;
+  const faltaSeleccionarLote =
+    selectedRepuesto !== undefined && lotesDelRepuesto.length > 0 && !selectedLote;
+  const stockInsuficiente = selectedRepuesto !== undefined && cantNum > maxStockPermitido + 0.0001;
 
   const totalUnidadesLista = pendingItems.reduce((sum, item) => sum + item.cantidad, 0);
+  const costoTotalLista = pendingItems.reduce(
+    (sum, item) => sum + Number((item.costoUnitario * item.cantidad).toFixed(2)),
+    0
+  );
 
   const hasRowStockError = (item: PendingRepuestoItem) => {
-    const totalSolicitado = getCantidadEnLista(item.inventario.id);
-    const stock = Number(item.inventario.cantidad_existente || 0);
-    return item.cantidad <= 0 || totalSolicitado > stock;
+    if (item.cantidad <= 0) return true;
+    const totalSolicitadoInv = getCantidadEnLista(item.inventario.id);
+    const stockInv = Number(item.inventario.cantidad_existente || 0);
+    if (totalSolicitadoInv > stockInv + 0.0001) return true;
+    if (item.lote) {
+      const totalSolicitadoLote = getCantidadEnListaPorLote(item.lote.id);
+      const stockLote = Number(item.lote.cantidad_disponible || 0);
+      if (totalSolicitadoLote > stockLote + 0.0001) return true;
+    }
+    return false;
   };
 
   const anyListStockError = pendingItems.some(hasRowStockError);
@@ -114,25 +206,37 @@ const RepuestoOTForm = () => {
       return;
     }
 
+    if (lotesDelRepuesto.length > 0 && !selectedLote) {
+      Swal.fire("Atención", "Debe seleccionar el lote / precio de compra a utilizar.", "warning");
+      return;
+    }
+
     if (cantNum <= 0) {
       Swal.fire("Atención", "La cantidad debe ser mayor a 0.", "warning");
       return;
     }
 
-    if (cantNum > stockRestante) {
+    if (cantNum > maxStockPermitido + 0.0001) {
       Swal.fire({
         icon: "error",
         title: "Stock Insuficiente",
-        text: `La cantidad solicitada (${cantNum}) excede el stock disponible restante (${stockRestante}) para "${selectedRepuesto.descripcion}".`,
+        text: selectedLote
+          ? `La cantidad solicitada (${cantNum}) excede el saldo disponible del lote ${selectedLote.nro_lote} (${maxStockPermitido}) para "${selectedRepuesto.descripcion}".`
+          : `La cantidad solicitada (${cantNum}) excede el stock disponible restante (${maxStockPermitido}) para "${selectedRepuesto.descripcion}".`,
       });
       return;
     }
 
     const obsTrim = observaciones.trim();
+    const loteElegido = selectedLote;
+    const costoUnit = costoUnitarioActivo;
 
     setPendingItems((prev) => {
       const existingIdx = prev.findIndex(
-        (p) => p.inventario.id === selectedRepuesto.id && p.observaciones === obsTrim
+        (p) =>
+          p.inventario.id === selectedRepuesto.id &&
+          (p.lote?.id ?? null) === (loteElegido?.id ?? null) &&
+          p.observaciones === obsTrim
       );
       if (existingIdx !== -1) {
         return prev.map((p, idx) =>
@@ -144,8 +248,10 @@ const RepuestoOTForm = () => {
       return [
         ...prev,
         {
-          tempId: `${selectedRepuesto.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          tempId: `${selectedRepuesto.id}-${loteElegido?.id ?? "nolote"}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           inventario: selectedRepuesto,
+          lote: loteElegido,
+          costoUnitario: costoUnit,
           cantidad: cantNum,
           observaciones: obsTrim,
         },
@@ -153,9 +259,9 @@ const RepuestoOTForm = () => {
     });
 
     setSelectedInventarioId("");
+    setSelectedLoteId("");
     setCantidad("1");
     setObservaciones("");
-    setRepuestoSearchText("");
   };
 
   const handleUpdateItemCantidad = (tempId: string, rawVal: string) => {
@@ -204,31 +310,45 @@ const RepuestoOTForm = () => {
       );
       const codigo = item.codigo ? `[${item.codigo}] ` : "";
       const unidad = item.unidad_medida?.unidad || item.unidad_medida?.medida || "uds.";
+      const lotesItem = lotesByInv.get(item.id) || [];
+
+      let precioHint = "";
+      if (lotesItem.length > 0) {
+        const precios = Array.from(
+          new Set(lotesItem.map((l) => Number(l.costo_unitario || 0)))
+        ).sort((a, b) => a - b);
+        if (precios.length > 1) {
+          precioHint = ` · ${lotesItem.length} lotes (Bs. ${precios[0].toFixed(2)} - Bs. ${precios[precios.length - 1].toFixed(2)})`;
+        } else {
+          precioHint = ` · P. Compra: Bs. ${precios[0].toFixed(2)}`;
+        }
+      } else {
+        precioHint = ` · P. Compra: Bs. ${Number(item.precio_compra || 0).toFixed(2)}`;
+      }
+
       return {
         value: item.id,
         label: `${codigo}${item.descripcion}`,
-        sublabel: `Stock: ${restante}${enLista > 0 ? ` (en almacén: ${item.cantidad_existente})` : ""} ${unidad}`,
+        sublabel: `Stock: ${restante}${enLista > 0 ? ` (en almacén: ${item.cantidad_existente})` : ""} ${unidad}${precioHint}`,
       };
     });
-  }, [inventarios, pendingItems]);
+  }, [inventarios, pendingItems, lotesByInv]);
 
   const buildPayload = (
     ordenId: number,
-    inv: Inventario,
-    qty: number,
-    obs: string
+    item: PendingRepuestoItem
   ): CargaRepuestoPayload => {
-    const precioCompraUnitario = Number(inv.precio_compra || 0);
-    const costoTotalCalculado = Number((precioCompraUnitario * qty).toFixed(2));
+    const costoTotalCalculado = Number((item.costoUnitario * item.cantidad).toFixed(2));
     return {
       idorden_trabajo: ordenId,
-      id_inventario: Number(inv.id),
-      detalle: inv.descripcion,
-      cantidad: qty,
+      id_inventario: Number(item.inventario.id),
+      idlote: item.lote?.id ? Number(item.lote.id) : undefined,
+      detalle: item.inventario.descripcion,
+      cantidad: item.cantidad,
       precio_unitario: 0, // Se inicializa en 0 para que el asesor defina el precio al cliente
       total: 0,
       total_costo: costoTotalCalculado,
-      observaciones: obs.trim() || undefined,
+      observaciones: item.observaciones.trim() || undefined,
       estado_trabajo: "confirmado",
       idusuario: user?.id ? Number(user.id) : undefined,
     };
@@ -254,6 +374,14 @@ const RepuestoOTForm = () => {
         );
         return;
       }
+      if (lotesDelRepuesto.length > 0 && !selectedLote) {
+        Swal.fire(
+          "Atención",
+          "Debe seleccionar el lote / precio de compra a utilizar.",
+          "warning"
+        );
+        return;
+      }
       if (cantNum <= 0) {
         Swal.fire("Atención", "La cantidad debe ser mayor a 0.", "warning");
         return;
@@ -262,7 +390,9 @@ const RepuestoOTForm = () => {
         Swal.fire({
           icon: "error",
           title: "Stock Insuficiente",
-          text: `La cantidad solicitada (${cantNum}) excede el stock disponible en almacén (${stockDisponible}).`,
+          text: selectedLote
+            ? `La cantidad solicitada (${cantNum}) excede el saldo disponible del lote ${selectedLote.nro_lote} (${maxStockPermitido}).`
+            : `La cantidad solicitada (${cantNum}) excede el stock disponible en almacén (${stockDisponible}).`,
         });
         return;
       }
@@ -270,14 +400,19 @@ const RepuestoOTForm = () => {
         {
           tempId: "single",
           inventario: selectedRepuesto,
+          lote: selectedLote,
+          costoUnitario: costoUnitarioActivo,
           cantidad: cantNum,
           observaciones: observaciones.trim(),
         },
       ];
     } else if (selectedInventarioId && selectedRepuesto && cantNum > 0) {
+      const loteInfoTxt = selectedLote
+        ? ` · Lote ${selectedLote.nro_lote} (Bs. ${Number(selectedLote.costo_unitario || 0).toFixed(2)})`
+        : "";
       const result = await Swal.fire({
         title: "Ítem seleccionado sin agregar",
-        text: `Tienes "${selectedRepuesto.descripcion}" (Cant: ${cantNum}) seleccionado arriba sin agregar a la lista. ¿Deseas incluirlo también?`,
+        text: `Tienes "${selectedRepuesto.descripcion}" (Cant: ${cantNum}${loteInfoTxt}) seleccionado arriba sin agregar a la lista. ¿Deseas incluirlo también?`,
         icon: "question",
         showCancelButton: true,
         showDenyButton: true,
@@ -288,25 +423,33 @@ const RepuestoOTForm = () => {
 
       if (result.isDismissed) return;
       if (result.isConfirmed) {
-        if (cantNum > stockRestante) {
+        if (lotesDelRepuesto.length > 0 && !selectedLote) {
+          Swal.fire("Atención", "Debe seleccionar el lote / precio de compra del ítem.", "warning");
+          return;
+        }
+        if (cantNum > maxStockPermitido + 0.0001) {
           Swal.fire({
             icon: "error",
             title: "Stock Insuficiente",
-            text: `La cantidad solicitada (${cantNum}) excede el stock disponible restante (${stockRestante}) para "${selectedRepuesto.descripcion}".`,
+            text: `La cantidad solicitada (${cantNum}) excede el stock disponible restante (${maxStockPermitido}) para "${selectedRepuesto.descripcion}".`,
           });
           return;
         }
         itemsToSubmit.push({
           tempId: "extra",
           inventario: selectedRepuesto,
+          lote: selectedLote,
+          costoUnitario: costoUnitarioActivo,
           cantidad: cantNum,
           observaciones: observaciones.trim(),
         });
       }
     }
 
-    // Validar cantidades y stock acumulado por producto
+    // Validar cantidades y stock acumulado por producto y por lote
     const totalPorInv = new Map<number, { total: number; inv: Inventario }>();
+    const totalPorLote = new Map<number, { total: number; lote: InventarioLoteActivo; desc: string }>();
+
     for (const item of itemsToSubmit) {
       if (item.cantidad <= 0) {
         Swal.fire(
@@ -318,14 +461,23 @@ const RepuestoOTForm = () => {
       }
       const prev = totalPorInv.get(item.inventario.id);
       totalPorInv.set(item.inventario.id, {
-        total: (prev?.total || 0) + item.cantidad,
+        total: Number(((prev?.total || 0) + item.cantidad).toFixed(4)),
         inv: item.inventario,
       });
+
+      if (item.lote) {
+        const prevLote = totalPorLote.get(item.lote.id);
+        totalPorLote.set(item.lote.id, {
+          total: Number(((prevLote?.total || 0) + item.cantidad).toFixed(4)),
+          lote: item.lote,
+          desc: item.inventario.descripcion,
+        });
+      }
     }
 
     for (const { total, inv } of totalPorInv.values()) {
       const stock = Number(inv.cantidad_existente || 0);
-      if (total > stock) {
+      if (total > stock + 0.0001) {
         Swal.fire({
           icon: "error",
           title: "Stock Insuficiente",
@@ -335,8 +487,20 @@ const RepuestoOTForm = () => {
       }
     }
 
+    for (const { total, lote, desc } of totalPorLote.values()) {
+      const stockLote = Number(lote.cantidad_disponible || 0);
+      if (total > stockLote + 0.0001) {
+        Swal.fire({
+          icon: "error",
+          title: "Stock Insuficiente en Lote",
+          text: `La cantidad total solicitada para "${desc}" en el lote ${lote.nro_lote} (${total}) excede el saldo disponible en ese lote (${stockLote}).`,
+        });
+        return;
+      }
+    }
+
     const payloads = itemsToSubmit.map((item) =>
-      buildPayload(Number(selectedOrdenId), item.inventario, item.cantidad, item.observaciones)
+      buildPayload(Number(selectedOrdenId), item)
     );
 
     setLoading(true);
@@ -531,18 +695,18 @@ const RepuestoOTForm = () => {
                 <SearchableSelect
                   options={repuestoOptions}
                   value={selectedInventarioId ? Number(selectedInventarioId) : ""}
-                  onChange={(val) => setSelectedInventarioId(val ? String(val) : "")}
+                  onChange={handleSelectRepuesto}
                   placeholder="-- Seleccione un Repuesto o Material del Inventario --"
                   searchPlaceholder="Buscar por código o descripción del repuesto..."
                 />
               </div>
 
-              {/* Ficha de Stock y Especificación del Repuesto Seleccionado */}
+              {/* Ficha de Stock, Lotes Activos y Precio de Compra del Repuesto Seleccionado */}
               {selectedRepuesto && (
-                <div className="p-4 rounded-xl bg-purple-50/60 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-800/60 animate-in fade-in duration-200">
+                <div className="p-4 rounded-xl bg-purple-50/60 dark:bg-purple-950/20 border border-purple-200 dark:border-purple-800/60 space-y-4 animate-in fade-in duration-200">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         {selectedRepuesto.codigo && (
                           <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-purple-200 text-purple-800 dark:bg-purple-800 dark:text-purple-200">
                             {selectedRepuesto.codigo}
@@ -563,10 +727,10 @@ const RepuestoOTForm = () => {
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-3 shrink-0">
+                    <div className="flex items-center gap-4 shrink-0">
                       <div className="text-right">
                         <span className="text-[11px] text-gray-500 dark:text-gray-400 block font-medium">
-                          Stock Disponible {yaEnLista > 0 ? "Restante" : ""}
+                          Stock Total {yaEnLista > 0 ? "Restante" : "Disponible"}
                         </span>
                         <span
                           className={`text-xl font-extrabold font-mono ${
@@ -581,6 +745,123 @@ const RepuestoOTForm = () => {
                       </div>
                     </div>
                   </div>
+
+                  {/* Selector de Lotes Activos con Precio de Compra */}
+                  {lotesDelRepuesto.length > 0 ? (
+                    <div className="pt-3 border-t border-purple-200/80 dark:border-purple-800/60">
+                      <div className="flex items-center justify-between flex-wrap gap-2 mb-2.5">
+                        <span className="text-xs font-bold text-purple-900 dark:text-purple-200 uppercase tracking-wide flex items-center gap-1.5">
+                          <Layers className="w-4 h-4 text-purple-600 dark:text-purple-400" />
+                          Lotes Disponibles (Seleccione el precio de compra correspondiente) *
+                        </span>
+                        {tieneMultiplesPrecios && (
+                          <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border border-amber-300 dark:border-amber-700">
+                            {lotesDelRepuesto.length} lotes con distintos precios
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                        {lotesDelRepuesto.map((lote, idx) => {
+                          const enListaLote = getCantidadEnListaPorLote(lote.id);
+                          const dispRestanteLote = Math.max(
+                            0,
+                            Number((Number(lote.cantidad_disponible || 0) - enListaLote).toFixed(4))
+                          );
+                          const isSelected = String(lote.id) === selectedLoteId;
+                          const isAgotadoEnLista = dispRestanteLote <= 0.0001;
+                          const unidadTxt =
+                            selectedRepuesto.unidad_medida?.unidad ||
+                            selectedRepuesto.unidad_medida?.medida ||
+                            "uds.";
+
+                          return (
+                            <button
+                              key={lote.id}
+                              type="button"
+                              disabled={isAgotadoEnLista}
+                              onClick={() => setSelectedLoteId(String(lote.id))}
+                              className={`text-left p-3 rounded-xl border-2 transition-all cursor-pointer ${
+                                isAgotadoEnLista
+                                  ? "opacity-55 cursor-not-allowed bg-gray-100 dark:bg-gray-800/40 border-gray-200 dark:border-gray-700"
+                                  : isSelected
+                                    ? "bg-white dark:bg-gray-800 border-purple-600 dark:border-purple-400 shadow-md ring-2 ring-purple-200 dark:ring-purple-900/50"
+                                    : "bg-white/80 dark:bg-gray-800/60 border-gray-200 dark:border-gray-700 hover:border-purple-400 dark:hover:border-purple-500"
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className={`w-4 h-4 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                                      isSelected
+                                        ? "border-purple-600 bg-purple-600"
+                                        : "border-gray-400 dark:border-gray-500"
+                                    }`}
+                                  >
+                                    {isSelected && (
+                                      <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                                    )}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="font-mono text-xs font-bold text-gray-800 dark:text-gray-100">
+                                        {lote.nro_lote || `LOTE-${lote.id}`}
+                                      </span>
+                                      {idx === 0 && lotesDelRepuesto.length > 1 && (
+                                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300">
+                                          Más antiguo
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-2.5 text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 flex-wrap">
+                                      <span className="inline-flex items-center gap-1">
+                                        <Calendar className="w-3 h-3" />
+                                        {formatFechaLote(lote.fecha_pedido || lote.fecha_ingreso)}
+                                      </span>
+                                      {lote.proveedor_nombre && (
+                                        <span
+                                          className="inline-flex items-center gap-1 truncate max-w-[160px]"
+                                          title={lote.proveedor_nombre}
+                                        >
+                                          <Building2 className="w-3 h-3 shrink-0" />
+                                          <span className="truncate">{lote.proveedor_nombre}</span>
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="text-right shrink-0">
+                                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/40 text-amber-900 dark:text-amber-200 font-mono text-xs font-extrabold border border-amber-300 dark:border-amber-700">
+                                    <Tag className="w-3 h-3" />
+                                    Bs. {Number(lote.costo_unitario || 0).toFixed(2)}
+                                  </span>
+                                  <div className="text-[11px] mt-1 font-mono">
+                                    {isAgotadoEnLista ? (
+                                      <span className="text-red-600 font-bold">Agotado en lista</span>
+                                    ) : (
+                                      <span className="text-emerald-700 dark:text-emerald-400 font-bold">
+                                        Disp: {dispRestanteLote} {unidadTxt}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="pt-2.5 border-t border-purple-200/70 dark:border-purple-800/50 flex items-center justify-between flex-wrap gap-2 text-xs">
+                      <span className="text-gray-600 dark:text-gray-400">
+                        Sin lotes diferenciados registrados (se usará el precio de compra actual del inventario).
+                      </span>
+                      <span className="font-mono font-bold px-2.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700">
+                        P. Compra: Bs. {Number(selectedRepuesto.precio_compra || 0).toFixed(2)}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -596,7 +877,7 @@ const RepuestoOTForm = () => {
                       type="number"
                       step="any"
                       min="0.01"
-                      max={stockRestante > 0 ? stockRestante : undefined}
+                      max={maxStockPermitido > 0 ? maxStockPermitido : undefined}
                       value={cantidad}
                       onChange={(e) => setCantidad(e.target.value)}
                       placeholder="Ej: 1"
@@ -607,11 +888,15 @@ const RepuestoOTForm = () => {
                       } bg-white dark:bg-gray-700 text-gray-900 dark:text-white text-sm font-bold`}
                     />
                   </div>
-                  {stockInsuficiente && (
+                  {stockInsuficiente ? (
                     <p className="text-xs text-red-600 mt-1 flex items-center gap-1 font-semibold">
-                      <AlertTriangle size={12} /> Excede el stock disponible ({stockRestante})
+                      <AlertTriangle size={12} /> Excede disponible {selectedLote ? `del lote (${maxStockPermitido})` : `(${maxStockPermitido})`}
                     </p>
-                  )}
+                  ) : selectedRepuesto && cantNum > 0 ? (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300 mt-1 font-mono font-semibold">
+                      Costo a cargar: Bs. {(costoUnitarioActivo * cantNum).toFixed(2)}
+                    </p>
+                  ) : null}
                 </div>
 
                 <div className="md:col-span-6">
@@ -631,7 +916,7 @@ const RepuestoOTForm = () => {
                   <button
                     type="button"
                     onClick={handleAddItem}
-                    disabled={!selectedInventarioId || cantNum <= 0 || stockInsuficiente}
+                    disabled={!selectedInventarioId || faltaSeleccionarLote || cantNum <= 0 || stockInsuficiente}
                     className="w-full bg-purple-600 hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium py-2.5 px-4 rounded-lg shadow-sm transition-all flex items-center justify-center gap-2 text-sm cursor-pointer"
                   >
                     <Plus className="w-4 h-4" />
@@ -650,9 +935,12 @@ const RepuestoOTForm = () => {
                 <span>3. Ítems a Cargar en la Orden</span>
               </div>
               {pendingItems.length > 0 && (
-                <div className="flex items-center gap-2 text-xs">
+                <div className="flex items-center gap-2 text-xs flex-wrap">
                   <span className="px-2.5 py-1 rounded-full bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 font-semibold border border-emerald-200 dark:border-emerald-800">
                     {pendingItems.length} ítem(s) · {Number(totalUnidadesLista.toFixed(2))} unidad(es)
+                  </span>
+                  <span className="px-2.5 py-1 rounded-full bg-amber-50 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300 font-mono font-bold border border-amber-200 dark:border-amber-800">
+                    Costo Total: Bs. {costoTotalLista.toFixed(2)}
                   </span>
                 </div>
               )}
@@ -660,7 +948,7 @@ const RepuestoOTForm = () => {
 
             {pendingItems.length === 0 ? (
               <div className="text-center py-8 px-4 rounded-xl border border-dashed border-gray-300 dark:border-gray-600 bg-gray-50/50 dark:bg-gray-900/30 text-sm text-gray-500 dark:text-gray-400">
-                Aún no agregaste ítems a la lista. Selecciona un repuesto o material arriba y haz clic en{" "}
+                Aún no agregaste ítems a la lista. Selecciona un repuesto, elige su lote/precio de compra arriba y haz clic en{" "}
                 <span className="font-semibold text-purple-600 dark:text-purple-400">"+ Agregar a Lista"</span> para cargar varios ítems a la vez.
               </div>
             ) : (
@@ -670,8 +958,10 @@ const RepuestoOTForm = () => {
                     <tr className="bg-gray-50 dark:bg-gray-700/50 border-b border-gray-200 dark:border-gray-700 text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider">
                       <th className="p-3 w-10">#</th>
                       <th className="p-3">Repuesto / Material</th>
-                      <th className="p-3 text-center w-28">Stock</th>
-                      <th className="p-3 w-32">Cantidad</th>
+                      <th className="p-3">Lote / P. Compra</th>
+                      <th className="p-3 text-center w-24">Stock</th>
+                      <th className="p-3 w-28">Cantidad</th>
+                      <th className="p-3 text-right w-28">Costo Total</th>
                       <th className="p-3">Observaciones</th>
                       <th className="p-3 text-center w-16">Quitar</th>
                     </tr>
@@ -679,7 +969,13 @@ const RepuestoOTForm = () => {
                   <tbody className="divide-y divide-gray-100 dark:divide-gray-700 text-sm">
                     {pendingItems.map((item, idx) => {
                       const rowError = hasRowStockError(item);
-                      const stockMax = Number(item.inventario.cantidad_existente || 0);
+                      const stockMax = item.lote
+                        ? Math.min(
+                            Number(item.inventario.cantidad_existente || 0),
+                            Number(item.lote.cantidad_disponible || 0)
+                          )
+                        : Number(item.inventario.cantidad_existente || 0);
+                      const costoFila = Number((item.costoUnitario * (item.cantidad || 0)).toFixed(2));
                       return (
                         <tr
                           key={item.tempId}
@@ -710,6 +1006,20 @@ const RepuestoOTForm = () => {
                                 : ""}
                             </span>
                           </td>
+                          <td className="p-3">
+                            <div className="flex flex-col gap-0.5">
+                              <span className="inline-flex items-center gap-1 w-fit px-2 py-0.5 rounded bg-amber-100 dark:bg-amber-900/40 text-amber-900 dark:text-amber-200 font-mono text-xs font-bold border border-amber-200 dark:border-amber-800">
+                                Bs. {item.costoUnitario.toFixed(2)}
+                              </span>
+                              {item.lote ? (
+                                <span className="text-[11px] text-gray-500 dark:text-gray-400 font-mono">
+                                  {item.lote.nro_lote} · {formatFechaLote(item.lote.fecha_pedido || item.lote.fecha_ingreso)}
+                                </span>
+                              ) : (
+                                <span className="text-[11px] text-gray-400 italic">Stock general</span>
+                              )}
+                            </div>
+                          </td>
                           <td className="p-3 text-center font-mono text-xs text-gray-600 dark:text-gray-300">
                             {stockMax} {item.inventario.unidad_medida?.medida || "uds."}
                           </td>
@@ -728,9 +1038,12 @@ const RepuestoOTForm = () => {
                             />
                             {rowError && (
                               <span className="block text-[11px] text-red-600 font-semibold mt-0.5">
-                                Stock máx: {stockMax}
+                                Máx lote: {stockMax}
                               </span>
                             )}
+                          </td>
+                          <td className="p-3 text-right font-mono text-xs font-bold text-gray-900 dark:text-gray-100">
+                            Bs. {costoFila.toFixed(2)}
                           </td>
                           <td className="p-3">
                             <input
@@ -740,7 +1053,7 @@ const RepuestoOTForm = () => {
                                 handleUpdateItemObservaciones(item.tempId, e.target.value)
                               }
                               placeholder="Opcional..."
-                              className="w-full min-w-[140px] px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-200 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
+                              className="w-full min-w-[130px] px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-800 dark:text-gray-200 text-xs focus:outline-none focus:ring-1 focus:ring-blue-500"
                             />
                           </td>
                           <td className="p-3 text-center">
@@ -777,7 +1090,8 @@ const RepuestoOTForm = () => {
                 loading ||
                 !selectedOrdenId ||
                 anyListStockError ||
-                (pendingItems.length === 0 && (!selectedInventarioId || stockInsuficiente || cantNum <= 0))
+                (pendingItems.length === 0 &&
+                  (!selectedInventarioId || faltaSeleccionarLote || stockInsuficiente || cantNum <= 0))
               }
               className="w-full sm:w-auto bg-[#3498db] hover:bg-[#2980b9] disabled:opacity-50 disabled:cursor-not-allowed text-white font-medium py-2.5 px-6 rounded-lg shadow-lg hover:shadow-xl transition-all transform hover:-translate-y-0.5 flex items-center justify-center gap-2 text-sm cursor-pointer"
             >

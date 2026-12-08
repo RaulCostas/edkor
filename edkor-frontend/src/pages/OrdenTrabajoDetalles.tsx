@@ -3351,8 +3351,20 @@ const OrdenTrabajoDetalles = ({ ordenId, localDetalles, onAddLocal, onUpdateLoca
 
                             {Boolean(editForm.id_inventario || editingDetalleMain.id_inventario || editingDetalleMain.inventario) && (() => {
                                 const invSelected = inventarios.find(i => String(i.id) === String(editForm.id_inventario || editingDetalleMain.id_inventario)) || editingDetalleMain.inventario;
-                                const precioCompra = invSelected?.precio_compra !== undefined ? Number(invSelected.precio_compra) : 0;
+                                const isSameInv = String(editForm.id_inventario || editingDetalleMain.id_inventario || '') === String(editingDetalleMain.id_inventario || editingDetalleMain.inventario?.id || '');
+                                const cantDet = Number(editingDetalleMain.cantidad || 1);
+                                const costoDesdeLote = isSameInv
+                                    ? (editingDetalleMain.costo_unitario_compra !== undefined && editingDetalleMain.costo_unitario_compra !== null
+                                        ? Number(editingDetalleMain.costo_unitario_compra)
+                                        : (Number(editingDetalleMain.total_costo || 0) > 0 && cantDet > 0
+                                            ? Number((Number(editingDetalleMain.total_costo) / cantDet).toFixed(2))
+                                            : null))
+                                    : null;
+                                const precioCompra = costoDesdeLote !== null
+                                    ? costoDesdeLote
+                                    : (invSelected?.precio_compra !== undefined ? Number(invSelected.precio_compra) : 0);
                                 const precioVentaInv = invSelected?.precio_venta !== undefined ? Number(invSelected.precio_venta) : 0;
+                                const lotesConsumo = isSameInv ? (editingDetalleMain.lotes_consumidos || []) : [];
 
                                 return (
                                     <div className="p-3.5 bg-gradient-to-r from-purple-50 to-indigo-50 dark:from-purple-950/40 dark:to-indigo-950/40 border-2 border-purple-300 dark:border-purple-700 rounded-xl shadow-xs">
@@ -3362,16 +3374,16 @@ const OrdenTrabajoDetalles = ({ ordenId, localDetalles, onAddLocal, onUpdateLoca
                                                     <Package size={18} />
                                                 </span>
                                                 <div>
-                                                    <div className="flex items-center gap-2">
+                                                    <div className="flex items-center gap-2 flex-wrap">
                                                         <span className="text-[10px] uppercase font-extrabold px-2 py-0.5 rounded-full bg-purple-200 text-purple-800 dark:bg-purple-800 dark:text-purple-200">
                                                             Repuesto de Almacén
                                                         </span>
                                                         <h4 className="text-sm font-bold text-purple-900 dark:text-purple-200">
-                                                            Costo de Compra
+                                                            Costo de Compra{lotesConsumo.length > 0 ? ` (${lotesConsumo.map(l => l.nro_lote || `LOTE-${l.idlote}`).join(', ')})` : ''}
                                                         </h4>
                                                     </div>
                                                     <p className="text-xs text-purple-700 dark:text-purple-300 mt-0.5">
-                                                        Precio de compra de referencia para que el asesor defina cuánto cobrar al cliente.
+                                                        Precio de compra real del lote asignado para definir cuánto cobrar al cliente.
                                                     </p>
                                                 </div>
                                             </div>
