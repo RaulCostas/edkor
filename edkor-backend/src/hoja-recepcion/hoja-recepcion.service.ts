@@ -383,7 +383,7 @@ export class HojaRecepcionService {
       // Si se cambió el tipo de orden, sincronizar saldo en la orden de trabajo (Garantía no se cobra al cliente)
       if (updateHojaRecepcionDto.tipo_orden_id !== undefined) {
         const tipoRows = await this.hojaRecepcionRepository.manager.query(
-          `SELECT tipo_orden FROM tipo_orden WHERE id = $1 LIMIT 1`,
+          `SELECT tipo_orden FROM tipos_orden WHERE id = $1 LIMIT 1`,
           [saved.tipo_orden_id],
         );
         const tipoNombre = String(tipoRows?.[0]?.tipo_orden || '')

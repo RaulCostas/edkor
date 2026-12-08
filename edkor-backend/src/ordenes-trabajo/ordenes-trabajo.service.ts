@@ -72,7 +72,7 @@ export class OrdenesTrabajoService {
                 saldo: await (async () => {
                     if (ordenData.id_hoja_recepcion) {
                         const tipoRows = await transactionalEntityManager.query(
-                            `SELECT t.tipo_orden FROM hoja_recepcion hr LEFT JOIN tipo_orden t ON t.id = hr.tipo_orden_id WHERE hr.id = $1 LIMIT 1`,
+                            `SELECT t.tipo_orden FROM hoja_recepcion hr LEFT JOIN tipos_orden t ON t.id = hr.tipo_orden_id WHERE hr.id = $1 LIMIT 1`,
                             [ordenData.id_hoja_recepcion],
                         );
                         if (this.isTipoOrdenGarantia(tipoRows?.[0]?.tipo_orden)) {

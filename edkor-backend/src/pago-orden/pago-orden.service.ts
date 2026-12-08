@@ -157,7 +157,7 @@ export class PagoOrdenService implements OnModuleInit {
                         ELSE ot.fecha_cancelado
                     END
                 FROM hoja_recepcion hr
-                INNER JOIN tipo_orden t ON t.id = hr.tipo_orden_id
+                INNER JOIN tipos_orden t ON t.id = hr.tipo_orden_id
                 WHERE ot.id_hoja_recepcion = hr.id
                   AND LOWER(TRANSLATE(COALESCE(t.tipo_orden, ''), 'áéíóúÁÉÍÓÚ', 'aeiouAEIOU')) LIKE '%garantia%';
             `);
